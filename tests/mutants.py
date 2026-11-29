@@ -122,11 +122,23 @@ MUTANTS = {
     "M116 suffix stripped from the caller's tx in place": ("data = data[:-len(sfx)]", 'data = data[:-len(sfx)]; tx["data"] = "0x" + data.hex()'),
     "M117 suffix label always present": ('ERC-8021 bytes)"] if tagged else [])', 'ERC-8021 bytes)"] if True else [])'),
     "M118 suffix not removed": ("    if tagged:   #", "    if False:   #"),
+    "M100 execution danger line": ('"danger" if gap > HARD_IMPACT_BPS', '"danger" if gap > 10 * HARD_IMPACT_BPS'),
+    "M101 execution caution off": ('"caution" if abs(gap) > tol else "ok"', '"ok"'),
+    "M102 dry-run revert treated ok": ('out["verdict"] = "danger" if pv["canExecute"] else "blocked"', 'out["verdict"] = "ok"'),
+    "M103 gap floor division": ("gap = abs(d) * 10_000 // net * (1 if d >= 0 else -1)", "gap = d * 10_000 // net"),
+    "M104 path check always true": ("    return key(a) == key(b)", "    return True"),
+    "M105 every error read as revert": ('revert = err.get("code") == 3 or', 'revert = True or'),
+    "M106 fee rounded down": ('"net": out - (out * FEE_BPS + 9_999) // 10_000', '"net": out - (out * FEE_BPS) // 10_000'),
+    "M107 dry-run sent on any path": ('send = x is not None and (x.get("reverted") or same_path(x["route"], pv["route"]))', 'send = x is not None'),
+    "M108 execution gate dropped": ('elif xc["verdict"] in ("danger", "blocked"):', 'elif False:'),
+    "M109 quote ignores the dry-run": ('"amountOut": str(exact_net or pv["netOut"])', '"amountOut": str(pv["netOut"])'),
+    "M110 verdict ignores execution": ('max(impact, xv, key=RANK.get)', 'impact'),
+    "M111 tx minimum not raised": ("verify_min = max(mn, exact_net - exact_net * slip // 10_000) if exact_net else mn", "verify_min = mn"),
 }
 
 # Known survivors: these two also survive on main. Kept here so CI fails only on a NEW survivor.
 # Remove an entry once a test kills it (the run reports it below when that happens).
-KNOWN_ALIVE = {"M19 prepare not checked", "M20 decode not cross-checked"}
+KNOWN_ALIVE = {"M19 prepare not checked"}
 
 # Baseline: the unmutated suite must be green, otherwise every mutant would look "killed".
 base = subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", str(ROOT / "tests")], cwd=ROOT,

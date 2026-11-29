@@ -638,3 +638,149 @@ def test_quote_returns_the_suffixed_tx_byte_for_byte(monkeypatch):  # mutant: M1
     out = _quote(monkeypatch, can_execute=True, min_out=str(MIN), hosted_verdict="ok", server="honest", tx=TAGGED)
     assert out["unsignedTx"]["data"] == FX["tx"]["data"] + SFX and out["unsignedTx"]["chainId"] == 8453
     assert out["verification"]["ok"] and LABEL in out["verification"]["checked"]
+# ---- execution cross-check: the Quoter's dry-run (previewPlanExact) on your node -----------------
+# Expected numbers are literals computed by hand (integer arithmetic), not by the code under test.
+
+def _x(net, same=True, route=None):
+    return {"net": net, "samePath": same, "route": route or PV["route"], "raw": "0x"}
+
+
+def _pv(net_out, can=True):
+    return {"netOut": net_out, "canExecute": can}
+
+
+def test_execution_check_rules():  # mutants: M100 (danger line), M101 (caution off), M102 (revert ok)
+    assert bp.execution_check(_pv(10_000), None, 50)["verdict"] == "not established"
+    assert bp.execution_check(_pv(10_000), {"reverted": True}, 50)["verdict"] == "danger"
+    assert bp.execution_check(_pv(10_000, can=False), {"reverted": True}, 50)["verdict"] == "blocked"
+    ok = bp.execution_check(_pv(10_050), _x(10_000), 50)
+    assert (ok["verdict"], ok["gapBps"]) == ("ok", 50)                 # exactly the tolerance
+    assert bp.execution_check(_pv(10_051), _x(10_000), 50)["verdict"] == "caution"
+    assert bp.execution_check(_pv(9_949), _x(10_000), 50)["verdict"] == "caution"
+    assert bp.execution_check(_pv(12_000), _x(10_000), 50)["verdict"] == "caution"   # 2000 = the line
+    over = bp.execution_check(_pv(12_001), _x(10_000), 50)
+    assert (over["verdict"], over["gapBps"]) == ("danger", 2001)
+
+
+def test_execution_check_gap_truncates_toward_zero():  # mutant: M103 (floor division)
+    # AAPLc buy: preview 152974859, dry-run net 274176847 → -4420.5… bps → -4420 (BigInt division)
+    g = bp.execution_check(_pv(152_974_859), _x(274_176_847), 50)
+    assert (g["gapBps"], g["verdict"]) == (-4420, "caution")
+
+
+def test_execution_check_other_path_says_so():
+    g = bp.execution_check(_pv(10_000), _x(10_000, same=False), 50)
+    assert g["samePath"] is False and "different path" in g["note"]
+
+
+def test_same_path_compares_pools_not_amounts():  # mutant: M104 (path check always true)
+    r = copy.deepcopy(PV["route"])
+    r[1] = r[1] + 1                                              # another total: same path
+    assert bp.same_path(r, PV["route"])
+    r2 = copy.deepcopy(PV["route"])
+    leg = list(r2[0][0][4][0])
+    leg[0] = "0x" + "11" * 20                                    # another pool
+    r2[0][0][4][0] = leg
+    assert not bp.same_path(r2, PV["route"])
+
+
+@pytest.mark.parametrize("answer, want", [
+    ({"jsonrpc": "2.0", "id": 1, "error": {"code": 3, "message": "execution reverted", "data": "0x08c379a0"}}, "reverted"),
+    ({"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": "execution reverted"}}, "reverted"),
+    ({"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": "header not found"}}, None),
+    ("network", None),
+])
+def test_read_exact_tells_revert_from_unreadable(monkeypatch, answer, want):  # mutant: M105
+    def fake(url, body, secret=None):
+        if answer == "network":
+            raise bp.BPError("network", "down")
+        return answer
+    monkeypatch.setattr(bp, "_http", fake)
+    x = bp.read_exact(8453, "https://node.invalid", TIN, TOUT, AMT)
+    assert (x and "reverted") == want if want else x is None
+
+
+def test_read_exact_deducts_the_fee_rounded_up(monkeypatch):  # mutant: M106 (fee rounded down)
+    raw = "0x" + bp._enc(bp.EXACT_OUT, [PV["route"], 274_946_698]).hex()
+    monkeypatch.setattr(bp, "_http", lambda url, body, secret=None: {"result": raw})
+    x = bp.read_exact(8453, "https://node.invalid", TIN, TOUT, AMT)
+    assert x["net"] == 274_176_847 and x["raw"] == raw            # 274946698 - ceil(274946698*28/1e4)
+    empty = "0x" + bp._enc(bp.EXACT_OUT, [[[]] + list(PV["route"][1:]), 0]).hex()
+    monkeypatch.setattr(bp, "_http", lambda url, body, secret=None: {"result": empty})
+    assert bp.read_exact(8453, "https://node.invalid", TIN, TOUT, AMT) == {"reverted": True}
+
+
+def _round_net(monkeypatch, x, dec_out):
+    """_round with a fake hosted API and node: returns the decode body it sent."""
+    data = "0x" + bp.SEL_PREVIEW + bp._enc(["address", "address", "uint256", "uint256"], [TIN, TOUT, AMT, MIN]).hex()
+    c = bp.CHAINS[8453]
+    sent = {}
+
+    def http(url, body=None, secret=None):
+        if "/prepare" in url:
+            return {"ok": True, "request": REQ, "call": {"to": c["quoter"], "data": data},
+                    "contracts": {"router": c["router"]}}
+        sent.update(body)
+        return {"ok": True, "amountOut": str(dec_out), "grossAmountOut": str(PV["grossOut"]),
+                "tokenIn": TIN, "tokenOut": TOUT}
+    monkeypatch.setattr(bp, "_http", http)
+    monkeypatch.setattr(bp, "rpc", lambda url, method, params: FX["result"])
+    bp._round(8453, "https://node.invalid", TIN, TOUT, AMT, MIN, RCP, 50, x, "0x1")
+    return sent
+
+
+def test_round_sends_the_dry_run_only_on_the_same_path(monkeypatch):  # mutant: M107
+    same = {"net": PV["netOut"] + 7, "route": copy.deepcopy(PV["route"]), "raw": "0xabc"}
+    assert _round_net(monkeypatch, same, PV["netOut"] + 7)["exactResult"] == "0xabc"
+    other = copy.deepcopy(PV["route"])
+    other[0][0][4][0] = ["0x" + "11" * 20] + list(other[0][0][4][0][1:])
+    assert "exactResult" not in _round_net(monkeypatch, {"net": 1, "route": other, "raw": "0xabc"}, PV["netOut"])
+    assert _round_net(monkeypatch, {"reverted": True}, PV["netOut"])["exactResult"] == "0x"
+
+
+def test_round_refuses_a_decode_that_ignores_the_dry_run(monkeypatch):
+    same = {"net": PV["netOut"] + 7, "route": copy.deepcopy(PV["route"]), "raw": "0xabc"}
+    with pytest.raises(bp.BPError) as e:
+        _round_net(monkeypatch, same, PV["netOut"])
+    assert e.value.code == "decode_mismatch"
+
+
+def _quote_x(monkeypatch, x, server="honest", min_out=None):
+    pv = copy.deepcopy(PV)
+    dec = {"ok": True, "checks": {"verdict": "ok"}, "approval": FX["approval"], "tx": dict(FX["tx"])}
+    if x is not None and not x.get("reverted"):
+        x.setdefault("samePath", True)
+    monkeypatch.setenv("BLAZEPHOENIX_RPC_BASE", "https://node.invalid")
+    monkeypatch.setattr(bp, "rpc", lambda url, method, params: hex(8453))
+    monkeypatch.setattr(bp, "read_exact", lambda *a: x)
+    monkeypatch.setattr(bp, "_round", lambda *a: (REQ, pv, dec))
+    monkeypatch.setattr(bp.time, "time", lambda: NOW)
+    return bp.quote("base", TIN, TOUT, str(AMT), recipient=RCP, min_out=min_out)
+
+
+def test_quote_withholds_tx_when_the_dry_run_finds_no_fill(monkeypatch):  # mutant: M108
+    out = _quote_x(monkeypatch, {"reverted": True}, min_out=str(MIN))
+    assert "unsignedTx" not in out and out["txError"]["code"] == "execution_mismatch"
+    assert out["phoenixCheck"]["verdict"] == "danger"
+
+
+def test_quote_uses_the_dry_run_net_and_flags_the_gap(monkeypatch):  # mutants: M109, M110
+    net = PV["netOut"] * 18 // 10                                 # execution pays 1.8x the preview
+    out = _quote_x(monkeypatch, {"net": net, "route": PV["route"], "raw": "0x"}, min_out=str(MIN))
+    assert out["amountOut"] == str(net) and out["amountOutBasis"] == "exact"
+    assert out["phoenixCheck"]["verdict"] == "caution" and out["phoenixCheck"]["execution"]["gapBps"] == -4444
+
+
+def test_quote_other_path_keeps_the_preview(monkeypatch):
+    out = _quote_x(monkeypatch, {"net": PV["netOut"] * 2, "route": PV["route"], "raw": "0x", "samePath": False},
+                   min_out=str(MIN))
+    assert out["amountOut"] == str(PV["netOut"]) and out["amountOutBasis"] == "preview"
+
+
+def test_quote_refuses_a_tx_signed_below_the_dry_run_minimum(monkeypatch):  # mutant: M111
+    """No min_out given: the decode must raise the signed minimum to the dry-run net less slippage;
+    a tx carrying only the preview-based minimum is refused."""
+    net = PV["netOut"] * 18 // 10
+    with pytest.raises(bp.BPError) as e:
+        _quote_x(monkeypatch, {"net": net, "route": PV["route"], "raw": "0x"})
+    assert e.value.code == "calldata_mismatch"

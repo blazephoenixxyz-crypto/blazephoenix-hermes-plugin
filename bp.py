@@ -56,6 +56,8 @@ ALIASES = {"base": 8453, "eth": 1, "ethereum": 1, "mainnet": 1, "op": 10, "optim
 SEL_PREVIEW = "a4c29e06"   # previewPlanWithMinOut(address,address,uint256,uint256)
 SEL_SWAP = "36457c51"      # swapExactIn(Route,uint256,uint256,address,uint256)
 HARD_IMPACT_BPS, CAUTION_IMPACT_BPS = 2000, 200   # @blazephoenix/sdk src/checks.ts
+SEL_EXACT = "98f3b91a"     # previewPlanExact(address,address,uint256)
+FEE_BPS = 28               # V1 protocol fee; previewPlanExact returns the gross exactOut
 MAX_DEADLINE_SEC = 3600
 # Base Builder Code (ERC-8021): code "bc_rr7fua1b", its length, schema 0, then the 16-byte marker.
 BUILDER_SUFFIX = {8453: bytes.fromhex("62635f72723766756131620b0080218021802180218021802180218021")}
@@ -66,6 +68,7 @@ HOP = ["address", "address", "uint256", "uint256", (LEG,)]
 ROUTE = [(HOP,), "uint256", "uint256", "uint256", "uint256", "uint256", "uint256", "bool", "bool"]
 PREVIEW = [ROUTE] + ["uint256"] * 10 + ["uint8", "address", "bool"]
 PREVIEW_OUT = [PREVIEW, ROUTE, "bool"]
+EXACT_OUT = [ROUTE, "uint256"]
 SWAP_IN = [ROUTE, "uint256", "uint256", "address", "uint256"]
 PV_FIELDS = ["route", "grossOut", "protocolFee", "safetyBuffer", "netOut", "ironFloor", "userMinOut",
              "effectiveMinOut", "estGas", "hops", "legs", "topology", "bridgeUsed", "canExecute"]
@@ -440,6 +443,67 @@ def phoenix_check(pv: dict, tin: str, tout: str) -> str:
     return "danger" if impact >= HARD_IMPACT_BPS else "caution" if impact >= CAUTION_IMPACT_BPS else "ok"
 
 
+RANK = {"ok": 0, "caution": 1, "danger": 2, "blocked": 3}
+
+
+def same_path(a, b) -> bool:
+    """Same pools, in the same order and direction: amounts may differ, the path may not."""
+    key = lambda r: [(h[0].lower(), h[1].lower(), [[str(f).lower() for f in leg[:7]] for leg in h[4]]) for h in r[0]]
+    return key(a) == key(b)
+
+
+def read_exact(cid: int, url: str, tin: str, tout: str, amt: int, block: str = "latest"):
+    """The Quoter's dry-run of the same request (previewPlanExact) on your node:
+    {"net", "route", "raw"} with net = exactOut less the fee rounded up, {"reverted": True} when it
+    finds no fill, None when it could not be read (nothing is assumed then)."""
+    data = "0x" + SEL_EXACT + _enc(["address", "address", "uint256"], [tin, tout, amt]).hex()
+    try:
+        r = _http(url, {"jsonrpc": "2.0", "id": 1, "method": "eth_call",
+                        "params": [{"to": CHAINS[cid]["quoter"], "data": data}, block]}, secret=url)
+    except BPError:
+        return None
+    if not isinstance(r, dict):
+        return None
+    if "result" not in r:
+        err = r.get("error") if isinstance(r.get("error"), dict) else {}
+        msg = err.get("message")
+        revert = err.get("code") == 3 or (isinstance(msg, str) and "revert" in msg.lower())
+        return {"reverted": True} if revert else None
+    try:
+        route, out = abi_decode(EXACT_OUT, _hex(r["result"]), strict=False)
+    except Exception:
+        return None
+    if not route[0] or out == 0:
+        return {"reverted": True}
+    return {"net": out - (out * FEE_BPS + 9_999) // 10_000, "route": route, "raw": r["result"]}
+
+
+def execution_check(pv: dict, x, tol: int) -> dict:
+    """The preview against the dry-run, as @blazephoenix/sdk executionCheck: no fill in the dry-run
+    while the preview executes, or a preview above it past the hard line, is danger; a gap beyond
+    your slippage is caution."""
+    if x is None:
+        return {"established": False, "verdict": "not established", "toleranceBps": tol,
+                "note": "The dry-run was not read: the quote and the minimum come from the fast preview alone."}
+    net = 0 if x.get("reverted") else x["net"]
+    out = {"established": True, "previewNetOut": str(pv["netOut"]), "exactNetOut": str(net), "toleranceBps": tol}
+    if net == 0:
+        out["verdict"] = "danger" if pv["canExecute"] else "blocked"
+        out["note"] = "The dry-run finds no fill for this request while the preview does: do not send."
+        return out
+    d = pv["netOut"] - net
+    gap = abs(d) * 10_000 // net * (1 if d >= 0 else -1)   # truncated toward zero, as BigInt division
+    out["gapBps"], out["samePath"] = gap, x["samePath"]
+    out["verdict"] = "danger" if gap > HARD_IMPACT_BPS else "caution" if abs(gap) > tol else "ok"
+    out["note"] = ("The preview promises more than the dry-run pays: the minimum is set from the dry-run, so the swap reverts rather than under-deliver."
+                   if gap > tol else
+                   "The fast preview is conservative here (thin concentrated venue): execution pays more than it shows. The quote and the minimum use the dry-run."
+                   if gap < -tol else "The preview and the dry-run agree within your slippage.")
+    if not x["samePath"]:
+        out["note"] += " The dry-run priced a different path; the minimum stays on the preview."
+    return out
+
+
 def verify_swap(cid: int, tx: dict, *, token_in: str, token_out: str, amount_in: int, recipient: str,
                 min_out: int, deadline: int | None = None, route=None, approval: dict | None = None,
                 now: int | None = None) -> dict:
@@ -494,7 +558,8 @@ def verify_swap(cid: int, tx: dict, *, token_in: str, token_out: str, amount_in:
 
 # ---- quote -------------------------------------------------------------------------------------
 
-def _round(cid: int, url: str, tin: str, tout: str, amt: int, min_out: int, recipient, slip: int):
+def _round(cid: int, url: str, tin: str, tout: str, amt: int, min_out: int, recipient, slip: int,
+           x=None, block: str = "latest"):
     c = CHAINS[cid]
     q = {"chain": cid, "in": tin, "out": tout, "amountIn": amt, "userMinOut": min_out, "version": 1,
          "slippageBps": slip}
@@ -512,13 +577,22 @@ def _round(cid: int, url: str, tin: str, tout: str, amt: int, min_out: int, reci
     if (got != want or str(call.get("to", "")).lower() != c["quoter"].lower() or call.get("data") != data
             or str((prep.get("contracts") or {}).get("router", "")).lower() != c["router"].lower()):
         raise BPError("prepare_mismatch", "prepare does not match the pinned Quoter/Router and your request: refused")
-    raw = rpc(url, "eth_call", [{"to": c["quoter"], "data": data}, "latest"])
+    raw = rpc(url, "eth_call", [{"to": c["quoter"], "data": data}, block])
     pv_t, _fallback, _has = abi_decode(PREVIEW_OUT, _hex(raw), strict=False)
     pv = dict(zip(PV_FIELDS, pv_t))
-    dec = _http(f"{API}/api/quote/decode", {"request": req, "result": raw})
+    # The dry-run goes to the decode only when it priced the preview's path (or found no fill):
+    # the decode then sets the quote and raises the minimum from it, as this plugin expects.
+    send = x is not None and (x.get("reverted") or same_path(x["route"], pv["route"]))
+    if x is not None and not x.get("reverted"):
+        x["samePath"] = same_path(x["route"], pv["route"])
+    body = {"request": req, "result": raw}
+    if send:
+        body["exactResult"] = "0x" if x.get("reverted") else x["raw"]
+    dec = _http(f"{API}/api/quote/decode", body)
     if not dec.get("ok"):
         raise BPError(dec.get("code", "decode_failed"), str(dec.get("error", "decode failed"))[:300])
-    if (str(dec.get("amountOut")) != str(pv["netOut"]) or str(dec.get("grossAmountOut")) != str(pv["grossOut"])
+    want = x["net"] if send and not x.get("reverted") else pv["netOut"]
+    if (str(dec.get("amountOut")) != str(want) or str(dec.get("grossAmountOut")) != str(pv["grossOut"])
             or str(dec.get("tokenIn", "")).lower() != tin or str(dec.get("tokenOut", "")).lower() != tout):
         raise BPError("decode_mismatch", "the hosted decode disagrees with the result your node returned: refused")
     return req, pv, dec
@@ -536,17 +610,29 @@ def quote(chain, token_in: str, token_out: str, amount_in, recipient: str | None
     url = rpc_url(cid)
     if int(rpc(url, "eth_chainId", []), 16) != cid:
         raise BPError("rpc_wrong_chain", f"your RPC for {CHAINS[cid]['name']} serves another chain")
-    req, pv, dec = _round(cid, url, tin, tout, amt, mn or 1, rcp, slip)
+    block = rpc(url, "eth_blockNumber", [])   # preview and dry-run read the same block
+    x = read_exact(cid, url, tin, tout, amt, block)
+    req, pv, dec = _round(cid, url, tin, tout, amt, mn or 1, rcp, slip, x, block)
+    exact_net = x["net"] if x and not x.get("reverted") and x["samePath"] else None
+    verify_min = mn
     if rcp and mn is None and pv["canExecute"]:
+        # The preview-based minimum keeps the node's canExecute meaningful (the Quoter sets it as
+        # netOut >= minimum); the decode raises the signed minimum to the dry-run net less slippage.
         mn = max(pv["netOut"] - pv["netOut"] * slip // 10_000, 1)   # same rounding as the SDK minOutFor
-        req, pv, dec = _round(cid, url, tin, tout, amt, mn, rcp, slip)
-    local = phoenix_check(pv, tin, tout)
+        req, pv, dec = _round(cid, url, tin, tout, amt, mn, rcp, slip, x, block)
+        exact_net = x["net"] if x and not x.get("reverted") and x["samePath"] else None
+        verify_min = max(mn, exact_net - exact_net * slip // 10_000) if exact_net else mn
+    xc = execution_check(pv, x, slip)
+    impact = phoenix_check(pv, tin, tout)
+    xv = xc["verdict"] if xc["established"] else "ok"
+    local = impact if impact == "blocked" else max(impact, xv, key=RANK.get)
     out = {
         "chain": CHAINS[cid]["name"], "chainId": cid, "tokenIn": tin, "tokenOut": tout, "amountIn": str(amt),
-        "amountOut": str(pv["netOut"]), "grossOut": str(pv["grossOut"]), "protocolFee": str(pv["protocolFee"]),
+        "amountOut": str(exact_net or pv["netOut"]), "amountOutBasis": "exact" if exact_net else "preview",
+        "previewNetOut": str(pv["netOut"]), "grossOut": str(pv["grossOut"]), "protocolFee": str(pv["protocolFee"]),
         "ironFloor": str(pv["ironFloor"]), "effectiveMinOut": str(pv["effectiveMinOut"]),
         "impactBps": pv["route"][4], "hops": pv["hops"], "legs": pv["legs"], "canExecute": pv["canExecute"],
-        "phoenixCheck": {"verdict": local, "hostedVerdict": (dec.get("checks") or {}).get("verdict"),
+        "phoenixCheck": {"verdict": local, "impactVerdict": impact, "execution": xc, "hostedVerdict": (dec.get("checks") or {}).get("verdict"),
                          "agree": local == (dec.get("checks") or {}).get("verdict")},
         "measuredOn": f"your RPC (BLAZEPHOENIX_RPC_{CHAINS[cid]['key']}), Quoter {CHAINS[cid]['quoter']}",
     }
@@ -554,9 +640,12 @@ def quote(chain, token_in: str, token_out: str, amount_in, recipient: str | None
         # Your node measured this route as not executable: its answer outranks the hosted decode.
         out["txError"] = {"code": "not_executable",
                           "message": "your node says this route cannot execute now: no transaction is returned"}
+    elif xc["verdict"] in ("danger", "blocked"):
+        # The dry-run on your node contradicts the preview: no transaction, whatever the decode says.
+        out["txError"] = {"code": "execution_mismatch", "message": xc["note"] + " No transaction is returned."}
     elif dec.get("tx"):
         out["verification"] = verify_swap(cid, dec["tx"], token_in=tin, token_out=tout, amount_in=amt,
-                                          recipient=rcp, min_out=mn, deadline=int(req["deadline"]),
+                                          recipient=rcp, min_out=verify_min, deadline=int(req["deadline"]),
                                           route=pv["route"], approval=dec.get("approval"))
         out["approval"] = dec.get("approval")
         out["unsignedTx"] = {**dec["tx"], "chainId": cid}
