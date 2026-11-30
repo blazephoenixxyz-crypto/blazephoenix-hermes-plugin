@@ -203,7 +203,7 @@ MUTANTS = {
     "M169 quote pinned by the snapshot number": ('_n, block = _snapshot(url, "latest")', 'block = hex(_snapshot(url, "latest")[0])'),
 }
 
-# Known survivors: these two also survive on main. Kept here so CI fails only on a NEW survivor.
+# Known survivors: none today, every mutant above is killed. A name listed here would not fail CI.
 # Remove an entry once a test kills it (the run reports it below when that happens).
 KNOWN_ALIVE = set()
 
