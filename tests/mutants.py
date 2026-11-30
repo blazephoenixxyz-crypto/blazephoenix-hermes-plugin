@@ -194,6 +194,7 @@ MUTANTS = {
     "M160 prepare chain id type not checked": ('got != want or not _same_chain(req.get("chainId"), cid)\n', "got != want\n"),
     "M161 find answer chain id type not checked": ('if not _same_chain(r.get("chainId"), cid):', 'if r.get("chainId") != cid:'),
     "M162 find candidate chain id type not checked": ('if not _same_chain(c.get("chainId"), cid):', 'if c.get("chainId") != cid:'),
+    "M163 slippage type not checked": ("if type(slippage_bps) is not int:", "if False:"),
 }
 
 # Known survivors: these two also survive on main. Kept here so CI fails only on a NEW survivor.

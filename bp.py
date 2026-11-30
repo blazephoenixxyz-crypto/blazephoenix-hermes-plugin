@@ -608,7 +608,9 @@ def quote(chain, token_in: str, token_out: str, amount_in, recipient: str | None
     cid = resolve_chain(chain)
     tin, tout, amt = resolve_token(cid, token_in), resolve_token(cid, token_out), _uint(amount_in, "amount_in")
     rcp = _addr(recipient, "recipient") if recipient else None
-    slip = int(slippage_bps)
+    if type(slippage_bps) is not int:
+        raise BPError("bad_request", "slippage_bps must be an integer (basis points), not a string, bool or float")
+    slip = slippage_bps
     if not 0 <= slip <= 5000:
         raise BPError("bad_request", "slippage_bps must be 0-5000")
     mn = _uint(min_out, "min_out") if min_out not in (None, "") else None

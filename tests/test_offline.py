@@ -820,3 +820,32 @@ def test_round_refuses_a_chain_id_that_is_not_an_int(monkeypatch, cid, chain_id)
 def test_round_accepts_the_int_chain_id(monkeypatch):
     req, _pv, _dec = _round_chain(monkeypatch, 1, 1)
     assert req["chainId"] == 1
+
+
+# ---- slippage_bps: an int, never a string, a bool or a float -------------------------------------
+
+@pytest.mark.parametrize("slip", ["50", True, 50.0])
+def test_quote_refuses_a_slippage_that_is_not_an_int(monkeypatch, slip):  # mutant: M163, red on f562351
+    monkeypatch.delenv("BLAZEPHOENIX_RPC_BASE", raising=False)
+    with pytest.raises(bp.BPError) as e:
+        bp.quote("base", TIN, TOUT, str(AMT), slippage_bps=slip)
+    assert e.value.code == "bad_request" and "slippage_bps" in str(e.value)
+
+
+def test_quote_takes_an_int_slippage_past_validation(monkeypatch):
+    monkeypatch.delenv("BLAZEPHOENIX_RPC_BASE", raising=False)
+    with pytest.raises(bp.BPError) as e:
+        bp.quote("base", TIN, TOUT, str(AMT), slippage_bps=50)
+    assert e.value.code == "rpc_required"
+
+
+def test_quote_tool_refuses_a_string_slippage(monkeypatch):  # mutant: M163, red on f562351
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("bpplugin_slip", ROOT / "__init__.py", submodule_search_locations=[str(ROOT)])
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["bpplugin_slip"] = mod
+    spec.loader.exec_module(mod)
+    monkeypatch.delenv("BLAZEPHOENIX_RPC_BASE", raising=False)
+    out = json.loads(mod.quote({"chain": "base", "token_in": TIN, "token_out": TOUT, "amount_in": str(AMT),
+                                "slippage_bps": "50"}))
+    assert not out["ok"] and out["code"] == "bad_request" and "slippage_bps" in out["error"]
