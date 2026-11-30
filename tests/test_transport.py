@@ -7,6 +7,7 @@ import json
 import pathlib
 import sys
 import threading
+import time
 
 import pytest
 
@@ -100,3 +101,50 @@ def test_http_refuses_a_redirect(serve, code, method, target):  # mutants: M164,
     assert e.value.code == "network" and f"({code})" in str(e.value)
     assert other.hits == [] and [p for _, p, _ in s.hits] == ["/start"]
     assert s.url not in str(e.value) and "moved" not in str(e.value)   # never echo a URL or the Location
+
+
+# ---- one deadline for the whole request, not only for each socket wait ---------------------------
+
+def _drip(raw, every):
+    def route(h):
+        for i in range(len(raw)):
+            h.wfile.write(raw[i:i + 1])
+            h.wfile.flush()
+            time.sleep(every)
+    return route
+
+
+_PAD = json.dumps(BODY).encode().ljust(48)
+
+
+@pytest.mark.parametrize("every", [0.02, 0.05])
+@pytest.mark.parametrize("part", ["body", "headers"])
+def test_http_gives_up_on_a_dripping_answer(serve, monkeypatch, part, every):  # mutants: M166, M167, red on f562351
+    """Every byte comes well inside TIMEOUT, so a per-recv timeout never fires; the whole answer takes
+    at least 48 x `every` > TIMEOUT. It fails as a timeout within about TIMEOUT, and says nothing of the URL."""
+    monkeypatch.setattr(bp, "TIMEOUT", 0.4)
+    head = b"HTTP/1.0 200 OK\r\ncontent-type: application/json\r\ncontent-length: %d\r\n\r\n" % len(_PAD)
+    if part == "body":
+        def route(h):
+            h.wfile.write(head)
+            _drip(_PAD, every)(h)
+    else:
+        route = _drip(head + _PAD, every)   # the status line and headers drip too
+    s = serve(route)
+    t0 = time.monotonic()
+    with pytest.raises(bp.BPError) as e:
+        bp._http(s.url + "/rpc", {"a": 1}, secret=s.url)
+    assert time.monotonic() - t0 < 0.4 + 0.5
+    assert e.value.code == "network" and "(TimeoutError)" in str(e.value)
+    assert "your RPC" in str(e.value) and s.url not in str(e.value) and "127.0.0.1" not in str(e.value)
+
+
+@pytest.mark.parametrize("delay", [0.0, 0.15])
+def test_http_takes_an_answer_inside_the_deadline(serve, monkeypatch, delay):
+    """Range below the deadline: an answer after `delay` < TIMEOUT is read whole."""
+    monkeypatch.setattr(bp, "TIMEOUT", 0.4)
+
+    def route(h):
+        time.sleep(delay)
+        _json(h)
+    assert bp._http(serve(route).url + "/x") == BODY

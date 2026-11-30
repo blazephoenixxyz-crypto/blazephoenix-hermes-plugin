@@ -197,6 +197,8 @@ MUTANTS = {
     "M163 slippage type not checked": ("if type(slippage_bps) is not int:", "if False:"),
     "M164 redirect followed (default opener)": ("with _OPENER.open(req, timeout=TIMEOUT) as r:", "with urllib.request.urlopen(req, timeout=TIMEOUT) as r:"),
     "M165 redirect handler follows": ("return None   # no new request: the 3xx is raised as it came", "return super().redirect_request(req, fp, code, msg, headers, newurl)"),
+    "M166 no total deadline": ("t.join(TIMEOUT)", "t.join()"),
+    "M167 timeout not reported as such": ("if t.is_alive():", "if False:"),
 }
 
 # Known survivors: these two also survive on main. Kept here so CI fails only on a NEW survivor.

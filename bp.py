@@ -17,6 +17,7 @@ from __future__ import annotations
 import base64
 import json
 import re
+import threading
 import time
 import unicodedata
 import urllib.parse
@@ -226,9 +227,24 @@ _OPENER = urllib.request.build_opener(_NoRedirect)
 def _http(url: str, body=None, secret: str | None = None):
     req = urllib.request.Request(url, data=None if body is None else json.dumps(body).encode(),
                                  headers={"content-type": "application/json", "user-agent": UA})
+    box = {}
+
+    def run():   # TIMEOUT bounds each socket wait; the join below bounds the whole request (a body that drips)
+        try:
+            with _OPENER.open(req, timeout=TIMEOUT) as r:
+                box["value"] = json.loads(r.read(4_000_000))
+        except Exception as e:  # handed back to the caller's thread below
+            box["error"] = e
+
+    t = threading.Thread(target=run, name="bp-http", daemon=True)
+    t.start()
+    t.join(TIMEOUT)
     try:
-        with _OPENER.open(req, timeout=TIMEOUT) as r:
-            return json.loads(r.read(4_000_000))
+        if t.is_alive():
+            raise TimeoutError("no complete answer within TIMEOUT")
+        if "error" in box:
+            raise box["error"]
+        return box["value"]
     except Exception as e:  # never echo a URL: an RPC URL may carry a key
         msg = str(getattr(e, "code", "") or type(e).__name__)
         raise BPError("network", f"request to {'your RPC' if secret else urllib.parse.urlsplit(url).netloc} failed ({msg})") from None
