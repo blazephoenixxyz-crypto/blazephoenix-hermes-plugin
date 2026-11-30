@@ -110,7 +110,7 @@ def _plugin(name):
 # ---- golden parity: the same fixture bytes in every BlazePhoenix repo ---------------------------
 
 def test_golden_fixture_is_the_shared_copy():
-    assert hashlib.sha256(RAW).hexdigest() == "3180b665f2ad25cfc6869d78531c5e9a9a260d22e46625cd2137b377bf13d0c3"
+    assert hashlib.sha256(RAW).hexdigest() == "14375c89f0d44b10473079cba80b59531f27303df3d705ff2e764e29755e844e"
     assert (len(GOLD["stockguard"]["cases"]), len(GOLD["proofofstock"]["cases"])) == (16, 12)
     assert (tp.LABEL, tp.NOTE) == (COMMON["label"], COMMON["note"])
 
@@ -285,6 +285,10 @@ def test_round_half_away_from_zero():
              28.5: 29, -27.5: -28}
     assert {x: tp._round_half_away(x) for x in cases} == cases
     assert all(type(tp._round_half_away(x)) is int for x in cases)
+    # Parity with the SDK: (p / nav - 1) * 1e4 is exactly -9999.5 here, and goes to -10000.
+    ok = {"status": "ok", "basisUnverified": False, "navUsd": 1}
+    assert (0.000049999999999994466 / 1 - 1) * 1e4 == -9999.5
+    assert tp.nav_gap_bps(0.000049999999999994466, ok) == -10000
 
 
 def test_nav_gap_bps():

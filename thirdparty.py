@@ -30,8 +30,8 @@ import threading
 import urllib.error
 import urllib.request
 
-LABEL = "Third-party service"
-NOTE = ("Third-party services are run by their own teams, not by BlazePhoenix. "
+LABEL = "Third-party data source"
+NOTE = ("Third-party data sources are run by their own teams, not by BlazePhoenix. "
         "BlazePhoenix is not responsible for their data, availability or results.")
 
 STOCKGUARD_BOARD = "https://stockguard.dev/api/board?client=blazephoenix"

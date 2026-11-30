@@ -132,7 +132,7 @@ THIRD_PARTY = {
         "StockGuard's own figure. Proof of Stock (Base, Robinhood Chain): whether the address is on the issuer's "
         "own list, or imitates a listed symbol. Only the chain and the token address leave the machine (StockGuard "
         "gets no user data at all). A provider that fails or is slow gives status 'unavailable' for that signal "
-        "only. Show each signal with its label 'Third-party service' and its note."
+        "only. Show each signal with its label 'Third-party data source' and its note."
     ),
     "parameters": {
         "type": "object",
