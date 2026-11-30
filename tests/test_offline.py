@@ -532,7 +532,7 @@ def on_chain(cid, data):
                           deadline=int(REQ["deadline"]), route=PV["route"], now=NOW)
 
 
-def test_suffix_follows_the_erc8021_layout():
+def test_suffix_follows_the_erc8021_layout():  # pin: the test's own literal, built from the layout
     assert SFX == "62635f72723766756131620b0080218021802180218021802180218021" and len(SFX) == 58
 
 
@@ -554,24 +554,24 @@ def test_label_only_when_the_suffix_is_present():  # mutant: M117 (label always)
     SFX[:-2],                            # last byte missing
     (b"bc_xxxxxxxb".hex() + SFX[22:]),   # same width, another code (M112)
 ])
-def test_suffix_variants_are_refused_on_base(tail):
+def test_suffix_variants_are_refused_on_base(tail):  # mutants: M8 (lax decode), M112, M113
     assert "does not decode as swapExactIn" in refused({**FX["tx"], "data": FX["tx"]["data"] + tail})
 
 
-def test_suffix_alone_is_refused():
+def test_suffix_alone_is_refused():  # pin: the selector check, no mutant of its own
     assert "not swapExactIn calldata" in refused({**FX["tx"], "data": "0x" + SFX})
 
 
 @pytest.mark.parametrize("kw,field", [({"amount_in": AMT + 1}, "amountIn"),
                                       ({"recipient": "0x" + "22" * 20}, "recipient")])
-def test_suffix_does_not_relax_the_other_checks(kw, field):
+def test_suffix_does_not_relax_the_other_checks(kw, field):  # mutants: M11, M12
     with pytest.raises(bp.BPError) as e:
         verify(TAGGED, **kw)
     assert e.value.code == "calldata_mismatch" and any(m.startswith(field) for m in e.value.details["mismatches"])
 
 
 @pytest.mark.parametrize("cid", [10, 42161])
-def test_suffix_is_refused_off_base(cid):  # mutant: M99 (suffix on every chain)
+def test_suffix_is_refused_off_base(cid):  # mutants: M99 (suffix on every chain), M8
     assert on_chain(cid, FX["tx"]["data"])["ok"]                   # control: the bare call passes there
     with pytest.raises(bp.BPError) as e:
         on_chain(cid, FX["tx"]["data"] + SFX)
