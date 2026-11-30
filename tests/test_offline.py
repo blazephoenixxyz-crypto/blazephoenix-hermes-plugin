@@ -536,23 +536,23 @@ def test_suffix_follows_the_erc8021_layout():
     assert SFX == "62635f72723766756131620b0080218021802180218021802180218021" and len(SFX) == 58
 
 
-def test_base_call_with_the_builder_suffix_is_accepted():  # mutants: M102 (constant), M103 (label), M106 (not removed)
+def test_base_call_with_the_builder_suffix_is_accepted():  # mutants: M114 (constant), M115 (label), M118 (not removed)
     out = verify(TAGGED)
     assert out["ok"] and out["amountIn"] == str(AMT) and out["recipient"] == RCP
     assert LABEL in out["checked"]
 
 
-def test_label_only_when_the_suffix_is_present():  # mutant: M105 (label always)
+def test_label_only_when_the_suffix_is_present():  # mutant: M117 (label always)
     assert LABEL not in verify()["checked"]
 
 
 @pytest.mark.parametrize("tail", [
-    SFX + SFX,                           # twice: removed once, the second copy is trailing bytes (M101)
+    SFX + SFX,                           # twice: removed once, the second copy is trailing bytes (M113)
     "00" * 32 + SFX,                     # bytes between the call and the suffix
     SFX + "00",                          # bytes after the suffix
     SFX[2:],                             # first byte missing
     SFX[:-2],                            # last byte missing
-    (b"bc_xxxxxxxb".hex() + SFX[22:]),   # same width, another code (M100)
+    (b"bc_xxxxxxxb".hex() + SFX[22:]),   # same width, another code (M112)
 ])
 def test_suffix_variants_are_refused_on_base(tail):
     assert "does not decode as swapExactIn" in refused({**FX["tx"], "data": FX["tx"]["data"] + tail})
@@ -633,7 +633,7 @@ def test_quote_returns_verified_tx_when_node_says_executable(monkeypatch, hosted
     assert "txError" not in out
 
 
-def test_quote_returns_the_suffixed_tx_byte_for_byte(monkeypatch):  # mutant: M104 (stripped in place)
+def test_quote_returns_the_suffixed_tx_byte_for_byte(monkeypatch):  # mutant: M116 (stripped in place)
     """The unsigned tx is the one verified, Builder Code suffix included."""
     out = _quote(monkeypatch, can_execute=True, min_out=str(MIN), hosted_verdict="ok", server="honest", tx=TAGGED)
     assert out["unsignedTx"]["data"] == FX["tx"]["data"] + SFX and out["unsignedTx"]["chainId"] == 8453
