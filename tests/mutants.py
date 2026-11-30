@@ -241,6 +241,14 @@ FILE_MUTANTS = {
     "TP9 non-boolean listed taken as truthy": [("thirdparty.py",
         "    if not isinstance(listed, bool):\n        return out\n",
         "    if listed is None:\n        return out\n")],
+    "TP10 User-Agent header dropped": [("thirdparty.py",
+        '            box["value"] = fetch(url, {"User-Agent": USER_AGENT}, timeout_s)\n',
+        '            box["value"] = fetch(url, {}, timeout_s)\n')],
+    "TP11 http_get drops the caller's headers": [("thirdparty.py",
+        '    req = urllib.request.Request(url, headers=dict(headers), method="GET")\n',
+        '    req = urllib.request.Request(url, headers={}, method="GET")\n')],
+    "TP12 User-Agent version drift": [("thirdparty.py",
+        'USER_AGENT = "BlazePhoenix/1.1.0 (hermes)"', 'USER_AGENT = "BlazePhoenix/1.0.0 (hermes)"')],
 }
 
 # Known survivors: none today, every mutant above is killed. A name listed here would not fail CI.

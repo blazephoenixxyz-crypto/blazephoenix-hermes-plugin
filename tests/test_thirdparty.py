@@ -14,6 +14,10 @@ Mutants (tests/mutants.py, FILE_MUTANTS), each red here:
   TP7 nav gap rounded half-up (floor(x + 0.5))        -> test_round_half_away_from_zero
   TP8 HTTP redirect followed                          -> test_http_get_against_a_local_server
   TP9 non-boolean "listed" taken as truthy            -> test_listed_must_be_a_real_boolean
+  TP10 User-Agent header dropped (fetch gets {})      -> golden cases, test_only_chain_and_token_address_leave_the_machine,
+                                                         test_http_get_against_a_local_server
+  TP11 http_get drops the caller's headers            -> test_http_get_against_a_local_server
+  TP12 User-Agent version drifts from plugin.yaml     -> test_user_agent_matches_the_plugin_version
 """
 import copy
 import hashlib
@@ -23,6 +27,7 @@ import json
 import math
 import pathlib
 import random
+import re
 import sys
 import threading
 import time
@@ -48,6 +53,7 @@ IMPOSTOR = BY_NAME["issuer_impostor"]["response"]["body"]
 AAPL = "0xb200000000000000000000C2e324d24d7eEcd1fb"
 FAKE = "0x" + "ee" * 20
 SG_URL = "https://stockguard.dev/api/board?client=blazephoenix"
+UA_HDR = {"User-Agent": "BlazePhoenix/1.1.0 (hermes)"}  # the only header sent
 
 NAV_KEYS = {"provider", "providerName", "url", "label", "note", "status", "symbol", "navUsd", "navUpdatedAt",
             "dexUsd", "premiumBps", "basisUnverified", "thinLiquidity", "providerDisclaimer", "checkedAt"}
@@ -129,7 +135,7 @@ def test_golden_case(provider, case, release):
     if case["response"].get("mustNotFetch"):
         assert urls == []
     else:
-        assert len(urls) == 1 and fake.calls[0][1] == {}
+        assert len(urls) == 1 and fake.calls[0][1] == UA_HDR
     if "expectRequest" in case:
         assert urls == [case["expectRequest"]["url"]]
     assert not [s for u in urls for s in COMMON["forbiddenRequestSubstrings"] if s in u.lower()]
@@ -210,7 +216,7 @@ def test_only_chain_and_token_address_leave_the_machine(monkeypatch):
     assert out["ok"] is True and out["result"]["proofofstock"]["status"] == "listed"
     assert [u for u, _ in rec.calls] == [
         f"https://proofofstock.com/verify?chain=base&address={AAPL.lower()}", SG_URL]
-    assert [h for _, h in rec.calls] == [{}, {}]
+    assert [h for _, h in rec.calls] == [UA_HDR, UA_HDR]
     sent = " ".join(u for u, _ in rec.calls).lower()
     for leak in (wallet[2:], "987654321", "weth", "buy", "rpc.invalid", "key0123456789abcdef"):
         assert leak not in sent
@@ -445,9 +451,19 @@ def test_http_get_against_a_local_server():
         with pytest.raises(ValueError):
             tp.http_get(base + "/big", {}, 2)
         assert tp._fetch_json(tp.http_get, base + "/big", 2000) is None
+        assert tp._fetch_json(tp.http_get, base + "/ok", 2000) == {"a": 1}
     finally:
         srv.shutdown()
         srv.server_close()
-    assert [p for p, _ in seen] == ["/ok", "/down", "/moved", "/big", "/big"]
+    assert [p for p, _ in seen] == ["/ok", "/down", "/moved", "/big", "/big", "/ok"]
     sent = {k.lower() for _, h in seen for k in h}
     assert sent <= {"host", "user-agent", "accept-encoding", "connection"}
+    ua = [{k.lower(): v for k, v in h.items()}["user-agent"] for _, h in seen]
+    assert ua[4:] == ["BlazePhoenix/1.1.0 (hermes)"] * 2                  # what the signals send
+    assert all(a.startswith("Python-urllib/") for a in ua[:4])           # http_get({}) adds nothing
+
+
+def test_user_agent_matches_the_plugin_version():
+    version = re.search(r'^version: "([^"]+)"$', (ROOT / "plugin.yaml").read_text(), re.M).group(1)
+    assert tp.USER_AGENT == f"BlazePhoenix/{version} (hermes)" == UA_HDR["User-Agent"]
+    assert bp.UA == f"blazephoenix-hermes/{version}"

@@ -17,8 +17,8 @@ function here raises to its caller. Nothing is cached.
 
 What leaves the machine: StockGuard gets a GET of its whole board (nothing
 about the user); Proof of Stock gets only the chain name and the token address
-in lowercase. Never a wallet, an amount, a side, an RPC URL or a key, and no
-extra headers.
+in lowercase. Never a wallet, an amount, a side, an RPC URL or a key. One
+header: a User-Agent naming BlazePhoenix (USER_AGENT), nothing about the user.
 
 Stdlib only.
 """
@@ -36,6 +36,7 @@ NOTE = ("Third-party data sources are run by their own teams, not by BlazePhoeni
 
 STOCKGUARD_BOARD = "https://stockguard.dev/api/board?client=blazephoenix"
 POS_VERIFY = "https://proofofstock.com/verify"
+USER_AGENT = "BlazePhoenix/1.1.0 (hermes)"  # version kept equal to plugin.yaml by the tests
 DEFAULT_TIMEOUT_MS = 4000
 MAX_BODY = 2_000_000
 
@@ -86,7 +87,7 @@ def _within(fetch, url, timeout_ms):
 
     def run():
         try:
-            box["value"] = fetch(url, {}, timeout_s)
+            box["value"] = fetch(url, {"User-Agent": USER_AGENT}, timeout_s)
         except BaseException as e:  # handed back to the caller's thread below
             box["error"] = e
 
