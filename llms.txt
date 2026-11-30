@@ -9,6 +9,7 @@ Tools:
 - `blazephoenix_quote`: net output after the fee, on-chain minimum, price impact and the Phoenix Check verdict (`ok`, `caution`, `danger`, or a refusal). With `recipient`, also verified unsigned calldata and the exact ERC-20 approval, only when your node measures the route as executable.
 - `blazephoenix_verify_calldata`: checks `swapExactIn` calldata from any source against the pinned Router and what the user asked for; on Base it accepts the exact ERC-8021 Base Builder Code suffix. Pure and offline.
 - `blazephoenix_usd_value`: what an amount of a token is worth in dollars, derived on-chain.
+- `blazephoenix_find_token`: candidate addresses for a token name or symbol, never a pick. Proposals come from a search (`sources: centralized`: the chain and the query go to blazephoenix.xyz, which asks CoinGecko and Dexscreener); code, symbol, name, decimals and depth are read on your own node at one block.
 - `blazephoenix_chains`: chains, pinned Router and Quoter addresses, token symbols, and whether an RPC is set.
 
 ## USD value

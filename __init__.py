@@ -91,6 +91,30 @@ USD = {
     },
 }
 
+FIND = {
+    "name": "blazephoenix_find_token",
+    "description": (
+        "Candidate contract addresses for a token name or symbol, never a pick. With sources='centralized' the chain "
+        "and the query (nothing else) go to blazephoenix.xyz, which asks CoinGecko and Dexscreener for proposals; "
+        "each proposal (at most 10) is then read on the user's OWN RPC at one block: contract code, symbol, name, "
+        "decimals, and depth (the largest USD value measured for 1, 1,000 and 1,000,000 whole tokens). Text from the "
+        "node and the search is cleaned of control characters and never carries the RPC URL. Only the deepest "
+        "candidate gets a label, and only when it is strictly deepest. sources='onchain' (the default) is not "
+        "available in this plugin and answers onchain_discovery_unavailable. Show every address; let the user choose."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "chain": _CHAIN,
+            "query": {"type": "string", "description": "token name or symbol, 1 to 100 characters"},
+            "sources": {"type": "string", "enum": ["onchain", "centralized"],
+                        "description": "where proposals come from (default onchain, not available here)"},
+        },
+        "required": ["query"],
+        "additionalProperties": False,
+    },
+}
+
 CHAINS = {
     "name": "blazephoenix_chains",
     "description": "List the chains BlazePhoenix quotes on, the pinned Router and Quoter addresses, known token symbols, "
@@ -132,6 +156,10 @@ def usd_value(args: dict, **kwargs) -> str:
                                      args.get("block")))
 
 
+def find_token(args: dict, **kwargs) -> str:
+    return _run(lambda: bp.find_token(args.get("chain"), args.get("query", ""), args.get("sources", "onchain")))
+
+
 def chains(args: dict, **kwargs) -> str:
     return _run(bp.chains)
 
@@ -140,4 +168,5 @@ def register(ctx):
     ctx.register_tool(name=QUOTE["name"], toolset="blazephoenix", schema=QUOTE, handler=quote)
     ctx.register_tool(name=VERIFY["name"], toolset="blazephoenix", schema=VERIFY, handler=verify_calldata)
     ctx.register_tool(name=USD["name"], toolset="blazephoenix", schema=USD, handler=usd_value)
+    ctx.register_tool(name=FIND["name"], toolset="blazephoenix", schema=FIND, handler=find_token)
     ctx.register_tool(name=CHAINS["name"], toolset="blazephoenix", schema=CHAINS, handler=chains)

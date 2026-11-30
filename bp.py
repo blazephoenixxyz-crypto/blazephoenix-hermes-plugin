@@ -56,6 +56,8 @@ ALIASES = {"base": 8453, "eth": 1, "ethereum": 1, "mainnet": 1, "op": 10, "optim
 SEL_PREVIEW = "a4c29e06"   # previewPlanWithMinOut(address,address,uint256,uint256)
 SEL_SWAP = "36457c51"      # swapExactIn(Route,uint256,uint256,address,uint256)
 HARD_IMPACT_BPS, CAUTION_IMPACT_BPS = 2000, 200   # @blazephoenix/sdk src/checks.ts
+SEL_EXACT = "98f3b91a"     # previewPlanExact(address,address,uint256)
+FEE_BPS = 28               # V1 protocol fee; previewPlanExact returns the gross exactOut
 MAX_DEADLINE_SEC = 3600
 # Base Builder Code (ERC-8021): code "bc_rr7fua1b", its length, schema 0, then the 16-byte marker.
 BUILDER_SUFFIX = {8453: bytes.fromhex("62635f72723766756131620b0080218021802180218021802180218021")}
@@ -66,6 +68,7 @@ HOP = ["address", "address", "uint256", "uint256", (LEG,)]
 ROUTE = [(HOP,), "uint256", "uint256", "uint256", "uint256", "uint256", "uint256", "bool", "bool"]
 PREVIEW = [ROUTE] + ["uint256"] * 10 + ["uint8", "address", "bool"]
 PREVIEW_OUT = [PREVIEW, ROUTE, "bool"]
+EXACT_OUT = [ROUTE, "uint256"]
 SWAP_IN = [ROUTE, "uint256", "uint256", "address", "uint256"]
 PV_FIELDS = ["route", "grossOut", "protocolFee", "safetyBuffer", "netOut", "ironFloor", "userMinOut",
              "effectiveMinOut", "estGas", "hops", "legs", "topology", "bridgeUsed", "canExecute"]
@@ -183,9 +186,8 @@ def resolve_chain(chain) -> int:
 
 
 def _addr(a: str, what: str) -> str:
-    if not (isinstance(a, str) and len(a) == 42 and a.startswith("0x")):
+    if not (isinstance(a, str) and re.fullmatch(r"0x[0-9a-fA-F]{40}", a)):
         raise BPError("bad_request", f"{what}: expected a 0x address (40 hex characters)")
-    int(a, 16)
     return a.lower()
 
 
@@ -440,6 +442,67 @@ def phoenix_check(pv: dict, tin: str, tout: str) -> str:
     return "danger" if impact >= HARD_IMPACT_BPS else "caution" if impact >= CAUTION_IMPACT_BPS else "ok"
 
 
+RANK = {"ok": 0, "caution": 1, "danger": 2, "blocked": 3}
+
+
+def same_path(a, b) -> bool:
+    """Same pools, in the same order and direction: amounts may differ, the path may not."""
+    key = lambda r: [(h[0].lower(), h[1].lower(), [[str(f).lower() for f in leg[:7]] for leg in h[4]]) for h in r[0]]
+    return key(a) == key(b)
+
+
+def read_exact(cid: int, url: str, tin: str, tout: str, amt: int, block: str = "latest"):
+    """The Quoter's dry-run of the same request (previewPlanExact) on your node:
+    {"net", "route", "raw"} with net = exactOut less the fee rounded up, {"reverted": True} when it
+    finds no fill, None when it could not be read (nothing is assumed then)."""
+    data = "0x" + SEL_EXACT + _enc(["address", "address", "uint256"], [tin, tout, amt]).hex()
+    try:
+        r = _http(url, {"jsonrpc": "2.0", "id": 1, "method": "eth_call",
+                        "params": [{"to": CHAINS[cid]["quoter"], "data": data}, block]}, secret=url)
+    except BPError:
+        return None
+    if not isinstance(r, dict):
+        return None
+    if "result" not in r:
+        err = r.get("error") if isinstance(r.get("error"), dict) else {}
+        msg = err.get("message")
+        revert = err.get("code") == 3 or (isinstance(msg, str) and "revert" in msg.lower())
+        return {"reverted": True} if revert else None
+    try:
+        route, out = abi_decode(EXACT_OUT, _hex(r["result"]), strict=False)
+    except Exception:
+        return None
+    if not route[0] or out == 0:
+        return {"reverted": True}
+    return {"net": out - (out * FEE_BPS + 9_999) // 10_000, "route": route, "raw": r["result"]}
+
+
+def execution_check(pv: dict, x, tol: int) -> dict:
+    """The preview against the dry-run, as @blazephoenix/sdk executionCheck: no fill in the dry-run
+    while the preview executes, or a preview above it past the hard line, is danger; a gap beyond
+    your slippage is caution."""
+    if x is None:
+        return {"established": False, "verdict": "not established", "toleranceBps": tol,
+                "note": "The dry-run was not read: the quote and the minimum come from the fast preview alone."}
+    net = 0 if x.get("reverted") else x["net"]
+    out = {"established": True, "previewNetOut": str(pv["netOut"]), "exactNetOut": str(net), "toleranceBps": tol}
+    if net == 0:
+        out["verdict"] = "danger" if pv["canExecute"] else "blocked"
+        out["note"] = "The dry-run finds no fill for this request while the preview does: do not send."
+        return out
+    d = pv["netOut"] - net
+    gap = abs(d) * 10_000 // net * (1 if d >= 0 else -1)   # truncated toward zero, as BigInt division
+    out["gapBps"], out["samePath"] = gap, x["samePath"]
+    out["verdict"] = "danger" if gap > HARD_IMPACT_BPS else "caution" if abs(gap) > tol else "ok"
+    out["note"] = ("The preview promises more than the dry-run pays: the minimum is set from the dry-run, so the swap reverts rather than under-deliver."
+                   if gap > tol else
+                   "The fast preview is conservative here (thin concentrated venue): execution pays more than it shows. The quote and the minimum use the dry-run."
+                   if gap < -tol else "The preview and the dry-run agree within your slippage.")
+    if not x["samePath"]:
+        out["note"] += " The dry-run priced a different path; the minimum stays on the preview."
+    return out
+
+
 def verify_swap(cid: int, tx: dict, *, token_in: str, token_out: str, amount_in: int, recipient: str,
                 min_out: int, deadline: int | None = None, route=None, approval: dict | None = None,
                 now: int | None = None) -> dict:
@@ -494,7 +557,8 @@ def verify_swap(cid: int, tx: dict, *, token_in: str, token_out: str, amount_in:
 
 # ---- quote -------------------------------------------------------------------------------------
 
-def _round(cid: int, url: str, tin: str, tout: str, amt: int, min_out: int, recipient, slip: int):
+def _round(cid: int, url: str, tin: str, tout: str, amt: int, min_out: int, recipient, slip: int,
+           x=None, block: str = "latest"):
     c = CHAINS[cid]
     q = {"chain": cid, "in": tin, "out": tout, "amountIn": amt, "userMinOut": min_out, "version": 1,
          "slippageBps": slip}
@@ -512,13 +576,22 @@ def _round(cid: int, url: str, tin: str, tout: str, amt: int, min_out: int, reci
     if (got != want or str(call.get("to", "")).lower() != c["quoter"].lower() or call.get("data") != data
             or str((prep.get("contracts") or {}).get("router", "")).lower() != c["router"].lower()):
         raise BPError("prepare_mismatch", "prepare does not match the pinned Quoter/Router and your request: refused")
-    raw = rpc(url, "eth_call", [{"to": c["quoter"], "data": data}, "latest"])
+    raw = rpc(url, "eth_call", [{"to": c["quoter"], "data": data}, block])
     pv_t, _fallback, _has = abi_decode(PREVIEW_OUT, _hex(raw), strict=False)
     pv = dict(zip(PV_FIELDS, pv_t))
-    dec = _http(f"{API}/api/quote/decode", {"request": req, "result": raw})
+    # The dry-run goes to the decode only when it priced the preview's path (or found no fill):
+    # the decode then sets the quote and raises the minimum from it, as this plugin expects.
+    send = x is not None and (x.get("reverted") or same_path(x["route"], pv["route"]))
+    if x is not None and not x.get("reverted"):
+        x["samePath"] = same_path(x["route"], pv["route"])
+    body = {"request": req, "result": raw}
+    if send:
+        body["exactResult"] = "0x" if x.get("reverted") else x["raw"]
+    dec = _http(f"{API}/api/quote/decode", body)
     if not dec.get("ok"):
         raise BPError(dec.get("code", "decode_failed"), str(dec.get("error", "decode failed"))[:300])
-    if (str(dec.get("amountOut")) != str(pv["netOut"]) or str(dec.get("grossAmountOut")) != str(pv["grossOut"])
+    want = x["net"] if send and not x.get("reverted") else pv["netOut"]
+    if (str(dec.get("amountOut")) != str(want) or str(dec.get("grossAmountOut")) != str(pv["grossOut"])
             or str(dec.get("tokenIn", "")).lower() != tin or str(dec.get("tokenOut", "")).lower() != tout):
         raise BPError("decode_mismatch", "the hosted decode disagrees with the result your node returned: refused")
     return req, pv, dec
@@ -536,17 +609,29 @@ def quote(chain, token_in: str, token_out: str, amount_in, recipient: str | None
     url = rpc_url(cid)
     if int(rpc(url, "eth_chainId", []), 16) != cid:
         raise BPError("rpc_wrong_chain", f"your RPC for {CHAINS[cid]['name']} serves another chain")
-    req, pv, dec = _round(cid, url, tin, tout, amt, mn or 1, rcp, slip)
+    block = rpc(url, "eth_blockNumber", [])   # preview and dry-run read the same block
+    x = read_exact(cid, url, tin, tout, amt, block)
+    req, pv, dec = _round(cid, url, tin, tout, amt, mn or 1, rcp, slip, x, block)
+    exact_net = x["net"] if x and not x.get("reverted") and x["samePath"] else None
+    verify_min = mn
     if rcp and mn is None and pv["canExecute"]:
+        # The preview-based minimum keeps the node's canExecute meaningful (the Quoter sets it as
+        # netOut >= minimum); the decode raises the signed minimum to the dry-run net less slippage.
         mn = max(pv["netOut"] - pv["netOut"] * slip // 10_000, 1)   # same rounding as the SDK minOutFor
-        req, pv, dec = _round(cid, url, tin, tout, amt, mn, rcp, slip)
-    local = phoenix_check(pv, tin, tout)
+        req, pv, dec = _round(cid, url, tin, tout, amt, mn, rcp, slip, x, block)
+        exact_net = x["net"] if x and not x.get("reverted") and x["samePath"] else None
+        verify_min = max(mn, exact_net - exact_net * slip // 10_000) if exact_net else mn
+    xc = execution_check(pv, x, slip)
+    impact = phoenix_check(pv, tin, tout)
+    xv = xc["verdict"] if xc["established"] else "ok"
+    local = impact if impact == "blocked" else max(impact, xv, key=RANK.get)
     out = {
         "chain": CHAINS[cid]["name"], "chainId": cid, "tokenIn": tin, "tokenOut": tout, "amountIn": str(amt),
-        "amountOut": str(pv["netOut"]), "grossOut": str(pv["grossOut"]), "protocolFee": str(pv["protocolFee"]),
+        "amountOut": str(exact_net or pv["netOut"]), "amountOutBasis": "exact" if exact_net else "preview",
+        "previewNetOut": str(pv["netOut"]), "grossOut": str(pv["grossOut"]), "protocolFee": str(pv["protocolFee"]),
         "ironFloor": str(pv["ironFloor"]), "effectiveMinOut": str(pv["effectiveMinOut"]),
         "impactBps": pv["route"][4], "hops": pv["hops"], "legs": pv["legs"], "canExecute": pv["canExecute"],
-        "phoenixCheck": {"verdict": local, "hostedVerdict": (dec.get("checks") or {}).get("verdict"),
+        "phoenixCheck": {"verdict": local, "impactVerdict": impact, "execution": xc, "hostedVerdict": (dec.get("checks") or {}).get("verdict"),
                          "agree": local == (dec.get("checks") or {}).get("verdict")},
         "measuredOn": f"your RPC (BLAZEPHOENIX_RPC_{CHAINS[cid]['key']}), Quoter {CHAINS[cid]['quoter']}",
     }
@@ -554,9 +639,12 @@ def quote(chain, token_in: str, token_out: str, amount_in, recipient: str | None
         # Your node measured this route as not executable: its answer outranks the hosted decode.
         out["txError"] = {"code": "not_executable",
                           "message": "your node says this route cannot execute now: no transaction is returned"}
+    elif xc["verdict"] in ("danger", "blocked"):
+        # The dry-run on your node contradicts the preview: no transaction, whatever the decode says.
+        out["txError"] = {"code": "execution_mismatch", "message": xc["note"] + " No transaction is returned."}
     elif dec.get("tx"):
         out["verification"] = verify_swap(cid, dec["tx"], token_in=tin, token_out=tout, amount_in=amt,
-                                          recipient=rcp, min_out=mn, deadline=int(req["deadline"]),
+                                          recipient=rcp, min_out=verify_min, deadline=int(req["deadline"]),
                                           route=pv["route"], approval=dec.get("approval"))
         out["approval"] = dec.get("approval")
         out["unsignedTx"] = {**dec["tx"], "chainId": cid}
@@ -865,3 +953,171 @@ def usd_value(chain, token: str, amount_in, block=None) -> dict:
         lo, hi = min(measured), max(measured)
         out["spread"] = {"min": str(lo), "max": str(hi), "diff": str(hi - lo), "bps": str((hi - lo) * 10_000 // hi)}
     return out
+
+
+# ---- find a token: proposals from a search, every fact about each one read on YOUR node ----------
+
+SEL_SYMBOL = "95d89b41"     # symbol()
+SEL_NAME = "06fdde03"       # name()
+FIND_MAX = 10               # candidates measured; the rest are reported in omitted/omittedAddresses, never dropped
+FIND_QUERY_MAX = 100
+FIND_TEXT = 64              # characters kept of a symbol, name or source name, counted after the scrub
+FIND_RUNGS = (1, 10**3, 10**6)   # whole tokens per depth rung (times 10**decimals)
+FIND_ONCHAIN = ("onchain", "both")
+FIND_STRIP = ("Cc", "Cf", "Cs", "Zl", "Zp")   # controls, format (bidi), surrogates, line/paragraph separators
+FIND_NO_CHOICE = "none: these are proposals, never a pick; compare the addresses and choose one yourself"
+FIND_LABEL = "deepest on your node"
+FIND_WITHHELD = "(text withheld: it could carry your RPC key)"
+FIND_QUERY_SEEN = ("your query (the chain and the text, nothing else) was sent to blazephoenix.xyz, which asks "
+                   "CoinGecko and Dexscreener; the candidates are their proposals, each then read on your own node")
+FIND_BASIS = ("Candidates are proposals of a search, never a pick. Each one is read on your node at one block: code, "
+              "symbol, name, decimals. Depth is the largest USD value (usd_value: the minimum over its vias) of 1, "
+              "1e3 and 1e6 whole tokens at that block. Liquidity and look-alike checks are not measured here.")
+_FIND_NM = {"liquidity": "pool liquidity is not read by this plugin",
+            "lookalike": "no look-alike detector in this plugin: compare the address yourself"}
+
+
+def _find_text(s, cap: int):
+    """Text from a token or a source, safe to show: controls, format (bidi) and separators out, every piece
+    of a configured RPC URL out (_redact; withheld when it cannot be done safely), any URL left keeps only its
+    scheme, and only then cut: a cut first can leave a key less its last characters, which no piece matches."""
+    if not isinstance(s, str):
+        return None
+    s = "".join(c for c in s if unicodedata.category(c) not in FIND_STRIP)
+    s = _redact(s, _secrets())
+    return FIND_WITHHELD if s is None else _URL.sub("://[redacted]", s)[:cap]
+
+
+def _find_addr(a) -> str:
+    try:
+        return _addr(a, "address")
+    except (BPError, ValueError):
+        raise BPError("source_mismatch", "the search answered an address that is not a 0x address") from None
+
+
+def _find_api(cid: int, query: str) -> dict:
+    """GET /api/token/find on blazephoenix.xyz: only the chain and the query leave this machine, never the RPC."""
+    r = _http(f"{API}/api/token/find?" + urllib.parse.urlencode({"chain": cid, "query": query}))
+    if not isinstance(r, dict) or r.get("ok") is not True:
+        err = _find_text(r.get("error"), REVERT_TEXT) if isinstance(r, dict) else None
+        raise BPError("source_error", "blazephoenix.xyz did not answer the search" + (f": {err}" if err else ""))
+    if r.get("chainId") != cid:
+        raise BPError("source_mismatch", "the search answered for another chain")
+    cands, seen = [], set()
+    for c in r.get("candidates") if isinstance(r.get("candidates"), list) else []:
+        a = _find_addr(c.get("address") if isinstance(c, dict) else None)
+        if c.get("chainId") != cid:
+            raise BPError("source_mismatch", "the search proposed a token on another chain")
+        if a in seen:
+            raise BPError("source_mismatch", "the search proposed the same address twice")
+        seen.add(a)
+        src = c.get("sources") if isinstance(c.get("sources"), list) else []
+        cands.append({"address": a, "sources": [_find_text(s, FIND_TEXT) for s in src if isinstance(s, str)]})
+    om = r.get("omitted")
+    oa = r.get("omittedAddresses") if isinstance(r.get("omittedAddresses"), list) else []
+    nm = None if "omittedNotMeasured" not in r else r["omittedNotMeasured"]
+    sources = [{"name": _find_text(s.get("name"), FIND_TEXT), "ok": s.get("ok") is True,
+                **({"error": _find_text(s["error"], REVERT_TEXT)} if isinstance(s.get("error"), str) else {})}
+               for s in (r.get("sources") if isinstance(r.get("sources"), list) else []) if isinstance(s, dict)]
+    failed = [_find_text(s, FIND_TEXT) for s in r.get("failedSources") or [] if isinstance(s, str)]
+    return {"candidates": cands, "omitted": om if isinstance(om, int) and not isinstance(om, bool) and om >= 0 else len(oa),
+            "omittedAddresses": [_find_addr(a) for a in oa],
+            "omittedNotMeasured": None if nm is None else [_find_addr(a) for a in (nm if isinstance(nm, list) else [])],
+            "sources": sources, "failed": failed}
+
+
+def _find_string(r):
+    """A string return of symbol()/name(), or None: a bytes32 return or anything that does not decode."""
+    ok, ret = r
+    if not ok:
+        return None
+    try:
+        (b,) = abi_decode(["bytes"], _hex(ret))
+        return bytes.fromhex(b[2:]).decode("utf-8")
+    except (BPError, ValueError):
+        return None
+
+
+def _find_depth(cid: int, tok: str, d, n: int) -> dict:
+    out = {"status": NOT_MEASURED, "usdValue": None, "usd": NOT_MEASURED, "blockNumber": str(n), "rungs": []}
+    if tok == dollar_token(cid)[1]:
+        return {**out, "reason": "the dollar token itself: 1 USD per unit by definition, not a depth"}
+    if d is None:
+        return {**out, "reason": "decimals() did not answer at this block: no amount to measure"}
+    best = None
+    for k in FIND_RUNGS:
+        amt = 10**d * k
+        try:
+            v = usd_value(cid, tok, str(amt), block=n)
+            got, usd, why = v["usdValue"], v["usd"], None if v["usdValue"] is not None else "no via measured at this block"
+        except BPError as e:
+            got, usd, why = None, NOT_MEASURED, str(e)
+        out["rungs"].append({"amountIn": str(amt), "status": NOT_MEASURED if got is None else "measured",
+                             "usdValue": got, "usd": usd, **({"reason": _find_text(why, REVERT_TEXT)} if why else {})})
+        if got is not None and (best is None or int(got) > int(best[0])):
+            best = (got, usd)
+    if best is None:
+        return {**out, "reason": "no rung measured at this block"}
+    return {**out, "status": "measured", "usdValue": best[0], "usd": best[1]}
+
+
+def find_token(chain, query, sources="onchain") -> dict:
+    """Candidates for a token name or symbol. sources="onchain" (the default) is not available here; "centralized"
+    asks blazephoenix.xyz (CoinGecko, Dexscreener) for proposals, then reads each one on YOUR node at one block."""
+    cid = resolve_chain(chain)
+    q = query.strip() if isinstance(query, str) else ""
+    if not 0 < len(q) <= FIND_QUERY_MAX:
+        raise BPError("bad_request", f"query: a token name or symbol, 1 to {FIND_QUERY_MAX} characters")
+    src = str(sources if sources is not None else "onchain").strip().lower()
+    if src in FIND_ONCHAIN:
+        raise BPError("onchain_discovery_unavailable",
+                      "on-chain discovery is not available in this plugin yet; sources=centralized asks blazephoenix.xyz "
+                      "(which asks CoinGecko and Dexscreener) for proposals, each then read on your own node")
+    if src != "centralized":
+        raise BPError("bad_request", "sources: onchain or centralized")
+    url = rpc_url(cid)
+    if int(rpc(url, "eth_chainId", []), 16) != cid:
+        raise BPError("rpc_wrong_chain", f"your RPC for {CHAINS[cid]['name']} serves another chain")
+    api = _find_api(cid, q)
+    shown, excess = api["candidates"][:FIND_MAX], [c["address"] for c in api["candidates"][FIND_MAX:]]
+    oa, nm, omitted = excess + api["omittedAddresses"], api["omittedNotMeasured"], api["omitted"] + len(excess)
+    if nm is not None:
+        nm = excess + nm    # never read on your node: absence would read as a measurement
+    n, at = _snapshot(url, "latest")
+    try:
+        meta = _multicall(url, [_call3(c["address"], s) for c in shown for s in (SEL_SYMBOL, SEL_NAME, SEL_DECIMALS)], at) \
+            if shown else []
+    except _SnapshotGone:
+        raise BPError("rpc_error", "your RPC stopped serving the block the probe is pinned to") from None
+    found = []
+    for i, c in enumerate(shown):
+        a = c["address"]
+        try:
+            code = rpc(url, "eth_getCode", [a, at])
+            has, why = isinstance(code, str) and code.lower() not in ("0x", "0x0", ""), None
+        except BPError as e:
+            has, why = None, _find_text(str(e), REVERT_TEXT)
+        sym, nam, d = _find_string(meta[3 * i]), _find_string(meta[3 * i + 1]), _uint_result(meta[3 * i + 2], ["uint8"])
+        if not has:
+            depth = {"status": NOT_MEASURED, "usdValue": None, "usd": NOT_MEASURED, "blockNumber": str(n), "rungs": [],
+                     "reason": why or "no contract code at this block"}
+        else:
+            depth = _find_depth(cid, a, d, n)
+        found.append({"address": a, "chainId": cid, "sources": c["sources"], "symbol": _find_text(sym, FIND_TEXT),
+                      "name": _find_text(nam, FIND_TEXT), "decimals": d, "blockNumber": str(n), "hasCode": has,
+                      **({"codeError": why} if why else {}), "depth": depth,
+                      **{k: {"status": NOT_MEASURED, "reason": v} for k, v in _FIND_NM.items()}})
+    ranked = sorted(found, key=lambda c: (0, -int(c["depth"]["usdValue"])) if c["depth"]["status"] == "measured" else (1, 0))
+    dm = [int(c["depth"]["usdValue"]) for c in ranked if c["depth"]["status"] == "measured"]
+    for r, c in enumerate(ranked, 1):
+        c["rank"] = r
+    for c in ranked[:1]:
+        if c["depth"]["status"] == "measured" and (len(dm) < 2 or dm[0] > dm[1]):
+            c["label"] = FIND_LABEL
+    warnings = [FIND_QUERY_SEEN] + [f"source {s} failed: its proposals are missing" for s in api["failed"]]
+    if omitted:
+        warnings.append(f"{omitted} more candidate(s) not shown: see omittedAddresses"
+                        + (f" ({len(nm)} of them not measured by the source)" if nm else ""))
+    return {"choice": FIND_NO_CHOICE, "candidateSource": "centralized", "warnings": warnings, "query": q,
+            "chainId": cid, "candidates": ranked, "sources": api["sources"], "omitted": omitted, "omittedAddresses": oa,
+            **({"omittedNotMeasured": nm} if nm is not None else {}), "basis": FIND_BASIS}
