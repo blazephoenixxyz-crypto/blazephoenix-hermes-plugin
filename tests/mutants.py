@@ -179,8 +179,8 @@ MUTANTS = {
         "    api = _find_api(cid, q)",
         "!= cid and False:\n        raise BPError(\"rpc_wrong_chain\", f\"your RPC for {CHAINS[cid]['name']} serves another chain\")\n"
         "    api = _find_api(cid, q)"),
-    "M152 find answer chain not checked": ('if r.get("chainId") != cid:', "if False:"),
-    "M153 find candidate chain not checked": ('if c.get("chainId") != cid:\n            raise BPError("source_mismatch", "the search proposed a token',
+    "M152 find answer chain not checked": ('if not _same_chain(r.get("chainId"), cid):', "if False:"),
+    "M153 find candidate chain not checked": ('if not _same_chain(c.get("chainId"), cid):\n            raise BPError("source_mismatch", "the search proposed a token',
                                               'if False:\n            raise BPError("source_mismatch", "the search proposed a token'),
     "M154 find duplicate accepted": ('if a in seen:\n            raise BPError("source_mismatch", "the search proposed the same',
                                      'if False:\n            raise BPError("source_mismatch", "the search proposed the same'),
@@ -190,11 +190,15 @@ MUTANTS = {
     "M157 find source error not scrubbed": ('{"error": _find_text(s["error"], REVERT_TEXT)}', '{"error": s["error"]}'),
     "M158 find bad UTF-8 decoded with replacement": ('return bytes.fromhex(b[2:]).decode("utf-8")',
                                                      'return bytes.fromhex(b[2:]).decode("utf-8", "replace")'),
+    "M159 chain id compared by value only": ("return type(v) is int and v == cid", "return v == cid"),
+    "M160 prepare chain id type not checked": ('got != want or not _same_chain(req.get("chainId"), cid)\n', "got != want\n"),
+    "M161 find answer chain id type not checked": ('if not _same_chain(r.get("chainId"), cid):', 'if r.get("chainId") != cid:'),
+    "M162 find candidate chain id type not checked": ('if not _same_chain(c.get("chainId"), cid):', 'if c.get("chainId") != cid:'),
 }
 
 # Known survivors: these two also survive on main. Kept here so CI fails only on a NEW survivor.
 # Remove an entry once a test kills it (the run reports it below when that happens).
-KNOWN_ALIVE = {"M19 prepare not checked"}
+KNOWN_ALIVE = set()
 
 # Baseline: the unmutated suite must be green, otherwise every mutant would look "killed".
 base = subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", str(ROOT / "tests")], cwd=ROOT,

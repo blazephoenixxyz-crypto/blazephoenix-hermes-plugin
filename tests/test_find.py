@@ -403,3 +403,28 @@ def test_handler_passes_chain_query_and_sources(find, monkeypatch):
     out = json.loads(mod.find_token({"chain": "base", "query": " TOK ", "sources": "centralized"}))
     assert out["ok"] is True and out["result"]["query"] == "TOK" and out["result"]["chainId"] == 8453
     assert out["result"]["candidates"][0]["address"] == T
+
+
+# ---- chain ids in the search answer: an int, never a bool or a float that compares equal ---------------------------
+
+@pytest.mark.parametrize("cid,chain_id", [(1, True), (1, 1.0), (8453, 8453.0)])
+def test_find_refuses_an_answer_chain_id_that_is_not_an_int(monkeypatch, cid, chain_id):  # mutant: M159, M161, red on f562351
+    monkeypatch.setattr(bp, "_http", lambda url, body=None, secret=None: {"ok": True, "chainId": chain_id, "candidates": []})
+    with pytest.raises(bp.BPError) as e:
+        bp._find_api(cid, "TOK")
+    assert e.value.code == "source_mismatch" and "answered for another chain" in str(e.value)
+
+
+@pytest.mark.parametrize("cid,chain_id", [(1, True), (1, 1.0), (8453, 8453.0)])
+def test_find_refuses_a_candidate_chain_id_that_is_not_an_int(monkeypatch, cid, chain_id):  # mutant: M159, M162, red on f562351
+    body = {"ok": True, "chainId": cid, "candidates": [{"address": T, "chainId": chain_id, "sources": []}]}
+    monkeypatch.setattr(bp, "_http", lambda url, body_=None, secret=None: body)
+    with pytest.raises(bp.BPError) as e:
+        bp._find_api(cid, "TOK")
+    assert e.value.code == "source_mismatch" and "proposed a token on another chain" in str(e.value)
+
+
+def test_find_accepts_int_chain_ids(monkeypatch):
+    body = {"ok": True, "chainId": 1, "candidates": [{"address": T, "chainId": 1, "sources": []}]}
+    monkeypatch.setattr(bp, "_http", lambda url, body_=None, secret=None: body)
+    assert bp._find_api(1, "TOK")["candidates"][0]["address"] == T

@@ -557,6 +557,11 @@ def verify_swap(cid: int, tx: dict, *, token_in: str, token_out: str, amount_in:
 
 # ---- quote -------------------------------------------------------------------------------------
 
+def _same_chain(v, cid: int) -> bool:
+    """A chain id from an answer is the same chain only as an int: True or 1.0 compare equal to 1 and are refused."""
+    return type(v) is int and v == cid
+
+
 def _round(cid: int, url: str, tin: str, tout: str, amt: int, min_out: int, recipient, slip: int,
            x=None, block: str = "latest"):
     c = CHAINS[cid]
@@ -573,7 +578,8 @@ def _round(cid: int, url: str, tin: str, tout: str, amt: int, min_out: int, reci
     want = {"chainId": cid, "tokenIn": tin, "tokenOut": tout, "amountIn": str(amt), "userMinOut": str(min_out)}
     got = {k: (str(req.get(k, "")).lower() if k.startswith("token") else req.get(k) if k == "chainId" else str(req.get(k)))
            for k in want}
-    if (got != want or str(call.get("to", "")).lower() != c["quoter"].lower() or call.get("data") != data
+    if (got != want or not _same_chain(req.get("chainId"), cid)
+            or str(call.get("to", "")).lower() != c["quoter"].lower() or call.get("data") != data
             or str((prep.get("contracts") or {}).get("router", "")).lower() != c["router"].lower()):
         raise BPError("prepare_mismatch", "prepare does not match the pinned Quoter/Router and your request: refused")
     raw = rpc(url, "eth_call", [{"to": c["quoter"], "data": data}, block])
@@ -1001,12 +1007,12 @@ def _find_api(cid: int, query: str) -> dict:
     if not isinstance(r, dict) or r.get("ok") is not True:
         err = _find_text(r.get("error"), REVERT_TEXT) if isinstance(r, dict) else None
         raise BPError("source_error", "blazephoenix.xyz did not answer the search" + (f": {err}" if err else ""))
-    if r.get("chainId") != cid:
+    if not _same_chain(r.get("chainId"), cid):
         raise BPError("source_mismatch", "the search answered for another chain")
     cands, seen = [], set()
     for c in r.get("candidates") if isinstance(r.get("candidates"), list) else []:
         a = _find_addr(c.get("address") if isinstance(c, dict) else None)
-        if c.get("chainId") != cid:
+        if not _same_chain(c.get("chainId"), cid):
             raise BPError("source_mismatch", "the search proposed a token on another chain")
         if a in seen:
             raise BPError("source_mismatch", "the search proposed the same address twice")

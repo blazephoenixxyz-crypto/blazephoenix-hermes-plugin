@@ -790,3 +790,33 @@ def test_quote_refuses_a_tx_signed_below_the_dry_run_minimum(monkeypatch):  # mu
     with pytest.raises(bp.BPError) as e:
         _quote_x(monkeypatch, {"net": net, "route": PV["route"], "raw": "0x"})
     assert e.value.code == "calldata_mismatch"
+
+
+# ---- chain ids: an int, never a bool or a float that compares equal ------------------------------
+
+def _round_chain(monkeypatch, cid, chain_id):
+    """_round on chain `cid` with a fake hosted API whose prepare echoes chainId as `chain_id`."""
+    c = bp.CHAINS[cid]
+    data = "0x" + bp.SEL_PREVIEW + bp._enc(["address", "address", "uint256", "uint256"], [TIN, TOUT, AMT, MIN]).hex()
+
+    def http(url, body=None, secret=None):
+        if "/prepare" in url:
+            return {"ok": True, "request": {**REQ, "chainId": chain_id}, "call": {"to": c["quoter"], "data": data},
+                    "contracts": {"router": c["router"]}}
+        return {"ok": True, "amountOut": str(PV["netOut"]), "grossAmountOut": str(PV["grossOut"]),
+                "tokenIn": TIN, "tokenOut": TOUT}
+    monkeypatch.setattr(bp, "_http", http)
+    monkeypatch.setattr(bp, "rpc", lambda url, method, params: FX["result"])
+    return bp._round(cid, "https://node.invalid", TIN, TOUT, AMT, MIN, RCP, 50, None, "0x1")
+
+
+@pytest.mark.parametrize("cid,chain_id", [(1, True), (1, 1.0), (8453, 8453.0)])
+def test_round_refuses_a_chain_id_that_is_not_an_int(monkeypatch, cid, chain_id):  # mutant: M159, M160, M19, red on f562351
+    with pytest.raises(bp.BPError) as e:
+        _round_chain(monkeypatch, cid, chain_id)
+    assert e.value.code == "prepare_mismatch"
+
+
+def test_round_accepts_the_int_chain_id(monkeypatch):
+    req, _pv, _dec = _round_chain(monkeypatch, 1, 1)
+    assert req["chainId"] == 1
