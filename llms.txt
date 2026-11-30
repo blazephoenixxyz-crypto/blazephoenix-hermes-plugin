@@ -7,7 +7,7 @@ Install with `hermes plugins install blazephoenix` and set `BLAZEPHOENIX_RPC_BAS
 Tools:
 
 - `blazephoenix_quote`: net output after the fee, on-chain minimum, price impact and the Phoenix Check verdict (`ok`, `caution`, `danger`, or a refusal). With `recipient`, also verified unsigned calldata and the exact ERC-20 approval, only when your node measures the route as executable.
-- `blazephoenix_verify_calldata`: checks `swapExactIn` calldata from any source against the pinned Router and what the user asked for. Pure and offline.
+- `blazephoenix_verify_calldata`: checks `swapExactIn` calldata from any source against the pinned Router and what the user asked for; on Base it accepts the exact ERC-8021 Base Builder Code suffix. Pure and offline.
 - `blazephoenix_usd_value`: what an amount of a token is worth in dollars, derived on-chain.
 - `blazephoenix_chains`: chains, pinned Router and Quoter addresses, token symbols, and whether an RPC is set.
 
