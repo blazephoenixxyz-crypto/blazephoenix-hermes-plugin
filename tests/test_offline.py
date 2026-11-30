@@ -698,7 +698,12 @@ def test_read_exact_tells_revert_from_unreadable(monkeypatch, answer, want):  # 
         return answer
     monkeypatch.setattr(bp, "_http", fake)
     x = bp.read_exact(8453, "https://node.invalid", TIN, TOUT, AMT)
-    assert (x and "reverted") == want if want else x is None
+    assert x == {"reverted": True} if want else x is None
+
+
+def test_find_addr_rejects_underscored_hex():  # CodeRabbit #11: int(a, 16) accepts "_"
+    with pytest.raises(bp.BPError):
+        bp._find_addr("0x1_" + "2" * 38)
 
 
 def test_read_exact_deducts_the_fee_rounded_up(monkeypatch):  # mutant: M106 (fee rounded down)

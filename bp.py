@@ -186,9 +186,8 @@ def resolve_chain(chain) -> int:
 
 
 def _addr(a: str, what: str) -> str:
-    if not (isinstance(a, str) and len(a) == 42 and a.startswith("0x")):
+    if not (isinstance(a, str) and re.fullmatch(r"0x[0-9a-fA-F]{40}", a)):
         raise BPError("bad_request", f"{what}: expected a 0x address (40 hex characters)")
-    int(a, 16)
     return a.lower()
 
 
