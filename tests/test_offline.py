@@ -517,16 +517,92 @@ def test_non_canonical_encoding_is_refused():  # mutant: M8 (canonical check dro
     refused({**FX["tx"], "data": FX["tx"]["data"] + "00" * 32})
 
 
+# ---- Base Builder Code (ERC-8021): the exact suffix, on Base only, removed once ---------------
+
+CODE = b"bc_rr7fua1b"
+SFX = (CODE + bytes([len(CODE), 0]) + bytes.fromhex("8021") * 8).hex()   # codes, length, schema 0, marker
+LABEL = "Base Builder Code suffix (exact ERC-8021 bytes)"
+TAGGED = {**FX["tx"], "data": FX["tx"]["data"] + SFX}
+
+
+def on_chain(cid, data):
+    """verify_swap on another chain: the fixture call sent to that chain's Router, no approval."""
+    return bp.verify_swap(cid, {**FX["tx"], "to": bp.CHAINS[cid]["router"], "data": data}, token_in=TIN,
+                          token_out=TOUT, amount_in=AMT, recipient=RCP, min_out=MIN,
+                          deadline=int(REQ["deadline"]), route=PV["route"], now=NOW)
+
+
+def test_suffix_follows_the_erc8021_layout():  # pin: the test's own literal, built from the layout
+    assert SFX == "62635f72723766756131620b0080218021802180218021802180218021" and len(SFX) == 58
+
+
+def test_base_call_with_the_builder_suffix_is_accepted():  # mutants: M114 (constant), M115 (label), M118 (not removed)
+    out = verify(TAGGED)
+    assert out["ok"] and out["amountIn"] == str(AMT) and out["recipient"] == RCP
+    assert LABEL in out["checked"]
+
+
+def test_label_only_when_the_suffix_is_present():  # mutant: M117 (label always)
+    assert LABEL not in verify()["checked"]
+
+
+@pytest.mark.parametrize("tail", [
+    SFX + SFX,                           # twice: removed once, the second copy is trailing bytes (M113)
+    "00" * 32 + SFX,                     # bytes between the call and the suffix
+    SFX + "00",                          # bytes after the suffix
+    SFX[2:],                             # first byte missing
+    SFX[:-2],                            # last byte missing
+    (b"bc_xxxxxxxb".hex() + SFX[22:]),   # same width, another code (M112)
+])
+def test_suffix_variants_are_refused_on_base(tail):  # mutants: M8 (lax decode), M112, M113
+    assert "does not decode as swapExactIn" in refused({**FX["tx"], "data": FX["tx"]["data"] + tail})
+
+
+def test_suffix_alone_is_refused():  # pin: the selector check, no mutant of its own
+    assert "not swapExactIn calldata" in refused({**FX["tx"], "data": "0x" + SFX})
+
+
+@pytest.mark.parametrize("kw,field", [({"amount_in": AMT + 1}, "amountIn"),
+                                      ({"recipient": "0x" + "22" * 20}, "recipient")])
+def test_suffix_does_not_relax_the_other_checks(kw, field):  # mutants: M11, M12
+    with pytest.raises(bp.BPError) as e:
+        verify(TAGGED, **kw)
+    assert e.value.code == "calldata_mismatch" and any(m.startswith(field) for m in e.value.details["mismatches"])
+
+
+@pytest.mark.parametrize("cid", [10, 42161])
+def test_suffix_is_refused_off_base(cid):  # mutants: M99 (suffix on every chain), M8
+    assert on_chain(cid, FX["tx"]["data"])["ok"]                   # control: the bare call passes there
+    with pytest.raises(bp.BPError) as e:
+        on_chain(cid, FX["tx"]["data"] + SFX)
+    assert e.value.code == "calldata_mismatch" and "does not decode as swapExactIn" in str(e.value)
+
+
+def test_verify_tool_accepts_the_suffix_on_base_only(monkeypatch):  # mutant: M99
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("bpplugin_sfx", ROOT / "__init__.py", submodule_search_locations=[str(ROOT)])
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["bpplugin_sfx"] = mod
+    spec.loader.exec_module(mod)
+    monkeypatch.setattr(bp.time, "time", lambda: NOW)
+    args = {"token_in": TIN, "token_out": TOUT, "amount_in": str(AMT), "recipient": RCP, "min_out": str(MIN),
+            "data": TAGGED["data"], "value": "0"}
+    ok = json.loads(mod.verify_calldata({**args, "chain": "base", "to": bp.CHAINS[8453]["router"]}))
+    assert ok["ok"] and LABEL in ok["result"]["checked"]
+    op = json.loads(mod.verify_calldata({**args, "chain": "optimism", "to": bp.CHAINS[10]["router"]}))
+    assert not op["ok"] and op["code"] == "calldata_mismatch" and "does not decode as swapExactIn" in op["error"]
+
+
 # ---- quote: the node's canExecute gates the transaction ---------------------------------------
 
-def _quote(monkeypatch, *, can_execute, min_out, hosted_verdict, server):
+def _quote(monkeypatch, *, can_execute, min_out, hosted_verdict, server, tx=None):
     """quote() with the network replaced: the node returns the fixture preview with canExecute set,
     and the hosted decode is either honest (txError, no tx) or a liar (a coherent tx anyway)."""
     pv = copy.deepcopy(PV)
     pv["canExecute"] = can_execute
     dec = {"ok": True, "checks": {"verdict": hosted_verdict}, "approval": FX["approval"]}
     if server == "liar" or can_execute:
-        dec["tx"] = dict(FX["tx"])
+        dec["tx"] = dict(tx or FX["tx"])
     else:
         dec["txError"] = {"code": "not_executable", "message": "route cannot execute now"}
     monkeypatch.setenv("BLAZEPHOENIX_RPC_BASE", "https://node.invalid")
@@ -555,3 +631,10 @@ def test_quote_returns_verified_tx_when_node_says_executable(monkeypatch, hosted
     out = _quote(monkeypatch, can_execute=True, min_out=str(MIN), hosted_verdict=hosted_verdict, server="honest")
     assert out["verification"]["ok"] and out["unsignedTx"]["chainId"] == 8453
     assert "txError" not in out
+
+
+def test_quote_returns_the_suffixed_tx_byte_for_byte(monkeypatch):  # mutant: M116 (stripped in place)
+    """The unsigned tx is the one verified, Builder Code suffix included."""
+    out = _quote(monkeypatch, can_execute=True, min_out=str(MIN), hosted_verdict="ok", server="honest", tx=TAGGED)
+    assert out["unsignedTx"]["data"] == FX["tx"]["data"] + SFX and out["unsignedTx"]["chainId"] == 8453
+    assert out["verification"]["ok"] and LABEL in out["verification"]["checked"]

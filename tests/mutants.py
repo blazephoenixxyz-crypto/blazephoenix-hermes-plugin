@@ -114,6 +114,14 @@ MUTANTS = {
     "M97 slash escaped alone missing": (r'return forms + [s.replace("/", "\\/")]', "return forms"),
     "M98 slash-escaped form cut into lone pieces": (r'return forms + [s.replace("/", "\\/")]',
                                                     r'return forms + [s.replace("/", "\\/"), *s.split("/")]'),
+    "M99 builder suffix accepted on every chain": ('sfx = BUILDER_SUFFIX.get(cid, b"")', "sfx = BUILDER_SUFFIX[8453]"),
+    "M112 any tail of the suffix width removed": ("tagged = bool(sfx) and data.endswith(sfx)", "tagged = bool(sfx) and len(data) > len(sfx)"),
+    "M113 suffix removed wherever it appears": ("data = data[:-len(sfx)]", 'data = data.replace(sfx, b"")'),
+    "M114 builder suffix constant altered": ('bytes.fromhex("62635f72', 'bytes.fromhex("63635f72'),
+    "M115 suffix label omitted": ('(["Base Builder Code suffix (exact ERC-8021 bytes)"] if tagged else [])', "[]"),
+    "M116 suffix stripped from the caller's tx in place": ("data = data[:-len(sfx)]", 'data = data[:-len(sfx)]; tx["data"] = "0x" + data.hex()'),
+    "M117 suffix label always present": ('ERC-8021 bytes)"] if tagged else [])', 'ERC-8021 bytes)"] if True else [])'),
+    "M118 suffix not removed": ("    if tagged:   #", "    if False:   #"),
 }
 
 # Known survivors: these two also survive on main. Kept here so CI fails only on a NEW survivor.

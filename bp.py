@@ -57,6 +57,8 @@ SEL_PREVIEW = "a4c29e06"   # previewPlanWithMinOut(address,address,uint256,uint2
 SEL_SWAP = "36457c51"      # swapExactIn(Route,uint256,uint256,address,uint256)
 HARD_IMPACT_BPS, CAUTION_IMPACT_BPS = 2000, 200   # @blazephoenix/sdk src/checks.ts
 MAX_DEADLINE_SEC = 3600
+# Base Builder Code (ERC-8021): code "bc_rr7fua1b", its length, schema 0, then the 16-byte marker.
+BUILDER_SUFFIX = {8453: bytes.fromhex("62635f72723766756131620b0080218021802180218021802180218021")}
 
 # ABI types: a scalar is a string, a tuple a list, a dynamic array a 1-tuple (element,).
 LEG = ["address", "address", "uint8", "uint24", "int24", "bool", "bool", "uint256", "uint256", "bytes32"]
@@ -449,6 +451,10 @@ def verify_swap(cid: int, tx: dict, *, token_in: str, token_out: str, amount_in:
     if int(str(tx.get("value", "0")), 0) != 0:
         bad.append("value must be 0 for swapExactIn")
     data = _hex(tx.get("data", ""))
+    sfx = BUILDER_SUFFIX.get(cid, b"")
+    tagged = bool(sfx) and data.endswith(sfx)
+    if tagged:   # the exact suffix, at the end, removed once; what is left must decode strictly
+        data = data[:-len(sfx)]
     if data[:4].hex() != SEL_SWAP:
         raise BPError("calldata_mismatch", f"not swapExactIn calldata (selector {data[:4].hex()})")
     try:
@@ -482,6 +488,7 @@ def verify_swap(cid: int, tx: dict, *, token_in: str, token_out: str, amount_in:
             "checked": ["router address", "selector", "canonical encoding", "amountIn", "recipient",
                         "userMinOut", "deadline", "route connects tokenIn to tokenOut", "value"]
             + (["route equals your node's preview"] if route is not None else [])
+            + (["Base Builder Code suffix (exact ERC-8021 bytes)"] if tagged else [])
             + (["exact approval"] if approval is not None else [])}
 
 

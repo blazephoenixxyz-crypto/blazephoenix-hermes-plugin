@@ -45,9 +45,10 @@ VERIFY = {
     "description": (
         "Check unsigned BlazePhoenix Router calldata that came from somewhere else (another agent, an app, a pasted "
         "transaction) before it is signed; blazephoenix_quote already verifies its own. Pure and offline: decodes the "
-        "swapExactIn call and refuses it unless the target is the pinned Router, value is 0, the encoding is canonical, "
-        "the amount and recipient equal what the user asked for, the minimum output is not below it, the deadline is "
-        "within the next hour and the route connects token_in to token_out."
+        "swapExactIn call and refuses it unless the target is the pinned Router, value is 0, the encoding is canonical "
+        "(on Base, the exact ERC-8021 Builder Code suffix is accepted), the amount and recipient equal what the user "
+        "asked for, the minimum output is not below it, the deadline is within the next hour and the route connects "
+        "token_in to token_out."
     ),
     "parameters": {
         "type": "object",
