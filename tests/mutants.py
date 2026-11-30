@@ -249,6 +249,13 @@ FILE_MUTANTS = {
         '    req = urllib.request.Request(url, headers={}, method="GET")\n')],
     "TP12 User-Agent version drift": [("thirdparty.py",
         'USER_AGENT = "BlazePhoenix/1.1.0 (hermes)"', 'USER_AGENT = "BlazePhoenix/1.0.0 (hermes)"')],
+    "TP13 identity checked only for a listed answer": [("thirdparty.py",
+        'if body.get("chain") != chain or not isinstance(answered, str) or answered.lower() != address.lower():',
+        'if listed and (body.get("chain") != chain or not isinstance(answered, str) or answered.lower() != address.lower()):')],
+    "TP14 identity check skips the chain": [("thirdparty.py",
+        '    if body.get("chain") != chain or not', '    if not')],
+    "TP15 fixture byte changed": [("tests/fixtures/thirdparty-golden.json",
+        '"generated": "2026-11-30"', '"generated": "2026-11-31"')],
 }
 
 # Known survivors: none today, every mutant above is killed. A name listed here would not fail CI.

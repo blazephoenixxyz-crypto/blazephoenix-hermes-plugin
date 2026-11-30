@@ -18,6 +18,9 @@ Mutants (tests/mutants.py, FILE_MUTANTS), each red here:
                                                          test_http_get_against_a_local_server
   TP11 http_get drops the caller's headers            -> test_http_get_against_a_local_server
   TP12 User-Agent version drifts from plugin.yaml     -> test_user_agent_matches_the_plugin_version
+  TP13 identity checked only for a listed answer      -> golden *_other_address_is_unavailable cases
+  TP14 identity check skips the chain                 -> golden issuer_not_listed_other_chain_is_unavailable
+  TP15 one byte of the fixture changed                -> test_golden_fixture_is_the_shared_copy (sha256 pin, same in SDK and MCP)
 """
 import copy
 import hashlib
@@ -116,8 +119,8 @@ def _plugin(name):
 # ---- golden parity: the same fixture bytes in every BlazePhoenix repo ---------------------------
 
 def test_golden_fixture_is_the_shared_copy():
-    assert hashlib.sha256(RAW).hexdigest() == "14375c89f0d44b10473079cba80b59531f27303df3d705ff2e764e29755e844e"
-    assert (len(GOLD["stockguard"]["cases"]), len(GOLD["proofofstock"]["cases"])) == (16, 12)
+    assert hashlib.sha256(RAW).hexdigest() == "2724349184f562b89f314bd1a87c6af99a54c3462064d27e8ed640ae0b757531"
+    assert (len(GOLD["stockguard"]["cases"]), len(GOLD["proofofstock"]["cases"])) == (16, 15)
     assert (tp.LABEL, tp.NOTE) == (COMMON["label"], COMMON["note"])
 
 

@@ -31,7 +31,7 @@ import urllib.error
 import urllib.request
 
 LABEL = "Third-party data source"
-NOTE = ("Third-party data sources are run by their own teams, not by BlazePhoenix. "
+NOTE = ("Third-party services are run by their own teams, not by BlazePhoenix. "
         "BlazePhoenix is not responsible for their data, availability or results.")
 
 STOCKGUARD_BOARD = "https://stockguard.dev/api/board?client=blazephoenix"
@@ -310,6 +310,10 @@ def proof_of_stock_issuer(chain_id, address, *, fetch=None, timeout_ms=None):
         return out
     listed = body.get("listed")
     if not isinstance(listed, bool):
+        return out
+    # Any verdict counts only for the token asked: the answer must name the same chain and address.
+    answered = body.get("address")
+    if body.get("chain") != chain or not isinstance(answered, str) or answered.lower() != address.lower():
         return out
     issuer_name = ISSUER_NAMES[chain]
     out.update(
