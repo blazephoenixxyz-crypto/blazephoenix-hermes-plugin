@@ -954,3 +954,171 @@ def usd_value(chain, token: str, amount_in, block=None) -> dict:
         lo, hi = min(measured), max(measured)
         out["spread"] = {"min": str(lo), "max": str(hi), "diff": str(hi - lo), "bps": str((hi - lo) * 10_000 // hi)}
     return out
+
+
+# ---- find a token: proposals from a search, every fact about each one read on YOUR node ----------
+
+SEL_SYMBOL = "95d89b41"     # symbol()
+SEL_NAME = "06fdde03"       # name()
+FIND_MAX = 10               # candidates measured; the rest are reported in omitted/omittedAddresses, never dropped
+FIND_QUERY_MAX = 100
+FIND_TEXT = 64              # characters kept of a symbol, name or source name, counted after the scrub
+FIND_RUNGS = (1, 10**3, 10**6)   # whole tokens per depth rung (times 10**decimals)
+FIND_ONCHAIN = ("onchain", "both")
+FIND_STRIP = ("Cc", "Cf", "Cs", "Zl", "Zp")   # controls, format (bidi), surrogates, line/paragraph separators
+FIND_NO_CHOICE = "none: these are proposals, never a pick; compare the addresses and choose one yourself"
+FIND_LABEL = "deepest on your node"
+FIND_WITHHELD = "(text withheld: it could carry your RPC key)"
+FIND_QUERY_SEEN = ("your query (the chain and the text, nothing else) was sent to blazephoenix.xyz, which asks "
+                   "CoinGecko and Dexscreener; the candidates are their proposals, each then read on your own node")
+FIND_BASIS = ("Candidates are proposals of a search, never a pick. Each one is read on your node at one block: code, "
+              "symbol, name, decimals. Depth is the largest USD value (usd_value: the minimum over its vias) of 1, "
+              "1e3 and 1e6 whole tokens at that block. Liquidity and look-alike checks are not measured here.")
+_FIND_NM = {"liquidity": "pool liquidity is not read by this plugin",
+            "lookalike": "no look-alike detector in this plugin: compare the address yourself"}
+
+
+def _find_text(s, cap: int):
+    """Text from a token or a source, safe to show: controls, format (bidi) and separators out, every piece
+    of a configured RPC URL out (_redact; withheld when it cannot be done safely), any URL left keeps only its
+    scheme, and only then cut: a cut first can leave a key less its last characters, which no piece matches."""
+    if not isinstance(s, str):
+        return None
+    s = "".join(c for c in s if unicodedata.category(c) not in FIND_STRIP)
+    s = _redact(s, _secrets())
+    return FIND_WITHHELD if s is None else _URL.sub("://[redacted]", s)[:cap]
+
+
+def _find_addr(a) -> str:
+    try:
+        return _addr(a, "address")
+    except (BPError, ValueError):
+        raise BPError("source_mismatch", "the search answered an address that is not a 0x address") from None
+
+
+def _find_api(cid: int, query: str) -> dict:
+    """GET /api/token/find on blazephoenix.xyz: only the chain and the query leave this machine, never the RPC."""
+    r = _http(f"{API}/api/token/find?" + urllib.parse.urlencode({"chain": cid, "query": query}))
+    if not isinstance(r, dict) or r.get("ok") is not True:
+        err = _find_text(r.get("error"), REVERT_TEXT) if isinstance(r, dict) else None
+        raise BPError("source_error", "blazephoenix.xyz did not answer the search" + (f": {err}" if err else ""))
+    if r.get("chainId") != cid:
+        raise BPError("source_mismatch", "the search answered for another chain")
+    cands, seen = [], set()
+    for c in r.get("candidates") if isinstance(r.get("candidates"), list) else []:
+        a = _find_addr(c.get("address") if isinstance(c, dict) else None)
+        if c.get("chainId") != cid:
+            raise BPError("source_mismatch", "the search proposed a token on another chain")
+        if a in seen:
+            raise BPError("source_mismatch", "the search proposed the same address twice")
+        seen.add(a)
+        src = c.get("sources") if isinstance(c.get("sources"), list) else []
+        cands.append({"address": a, "sources": [_find_text(s, FIND_TEXT) for s in src if isinstance(s, str)]})
+    om = r.get("omitted")
+    oa = r.get("omittedAddresses") if isinstance(r.get("omittedAddresses"), list) else []
+    nm = None if "omittedNotMeasured" not in r else r["omittedNotMeasured"]
+    sources = [{"name": _find_text(s.get("name"), FIND_TEXT), "ok": s.get("ok") is True,
+                **({"error": _find_text(s["error"], REVERT_TEXT)} if isinstance(s.get("error"), str) else {})}
+               for s in (r.get("sources") if isinstance(r.get("sources"), list) else []) if isinstance(s, dict)]
+    failed = [_find_text(s, FIND_TEXT) for s in r.get("failedSources") or [] if isinstance(s, str)]
+    return {"candidates": cands, "omitted": om if isinstance(om, int) and not isinstance(om, bool) and om >= 0 else len(oa),
+            "omittedAddresses": [_find_addr(a) for a in oa],
+            "omittedNotMeasured": None if nm is None else [_find_addr(a) for a in (nm if isinstance(nm, list) else [])],
+            "sources": sources, "failed": failed}
+
+
+def _find_string(r):
+    """A string return of symbol()/name(), or None: a bytes32 return or anything that does not decode."""
+    ok, ret = r
+    if not ok:
+        return None
+    try:
+        (b,) = abi_decode(["bytes"], _hex(ret))
+        return bytes.fromhex(b[2:]).decode("utf-8")
+    except (BPError, ValueError):
+        return None
+
+
+def _find_depth(cid: int, tok: str, d, n: int) -> dict:
+    out = {"status": NOT_MEASURED, "usdValue": None, "usd": NOT_MEASURED, "blockNumber": str(n), "rungs": []}
+    if tok == dollar_token(cid)[1]:
+        return {**out, "reason": "the dollar token itself: 1 USD per unit by definition, not a depth"}
+    if d is None:
+        return {**out, "reason": "decimals() did not answer at this block: no amount to measure"}
+    best = None
+    for k in FIND_RUNGS:
+        amt = 10**d * k
+        try:
+            v = usd_value(cid, tok, str(amt), block=n)
+            got, usd, why = v["usdValue"], v["usd"], None if v["usdValue"] is not None else "no via measured at this block"
+        except BPError as e:
+            got, usd, why = None, NOT_MEASURED, str(e)
+        out["rungs"].append({"amountIn": str(amt), "status": NOT_MEASURED if got is None else "measured",
+                             "usdValue": got, "usd": usd, **({"reason": _find_text(why, REVERT_TEXT)} if why else {})})
+        if got is not None and (best is None or int(got) > int(best[0])):
+            best = (got, usd)
+    if best is None:
+        return {**out, "reason": "no rung measured at this block"}
+    return {**out, "status": "measured", "usdValue": best[0], "usd": best[1]}
+
+
+def find_token(chain, query, sources="onchain") -> dict:
+    """Candidates for a token name or symbol. sources="onchain" (the default) is not available here; "centralized"
+    asks blazephoenix.xyz (CoinGecko, Dexscreener) for proposals, then reads each one on YOUR node at one block."""
+    cid = resolve_chain(chain)
+    q = query.strip() if isinstance(query, str) else ""
+    if not 0 < len(q) <= FIND_QUERY_MAX:
+        raise BPError("bad_request", f"query: a token name or symbol, 1 to {FIND_QUERY_MAX} characters")
+    src = str(sources if sources is not None else "onchain").strip().lower()
+    if src in FIND_ONCHAIN:
+        raise BPError("onchain_discovery_unavailable",
+                      "on-chain discovery is not available in this plugin yet; sources=centralized asks blazephoenix.xyz "
+                      "(which asks CoinGecko and Dexscreener) for proposals, each then read on your own node")
+    if src != "centralized":
+        raise BPError("bad_request", "sources: onchain or centralized")
+    url = rpc_url(cid)
+    if int(rpc(url, "eth_chainId", []), 16) != cid:
+        raise BPError("rpc_wrong_chain", f"your RPC for {CHAINS[cid]['name']} serves another chain")
+    api = _find_api(cid, q)
+    shown, excess = api["candidates"][:FIND_MAX], [c["address"] for c in api["candidates"][FIND_MAX:]]
+    oa, nm, omitted = excess + api["omittedAddresses"], api["omittedNotMeasured"], api["omitted"] + len(excess)
+    if nm is not None:
+        nm = excess + nm    # never read on your node: absence would read as a measurement
+    n, at = _snapshot(url, "latest")
+    try:
+        meta = _multicall(url, [_call3(c["address"], s) for c in shown for s in (SEL_SYMBOL, SEL_NAME, SEL_DECIMALS)], at) \
+            if shown else []
+    except _SnapshotGone:
+        raise BPError("rpc_error", "your RPC stopped serving the block the probe is pinned to") from None
+    found = []
+    for i, c in enumerate(shown):
+        a = c["address"]
+        try:
+            code = rpc(url, "eth_getCode", [a, at])
+            has, why = isinstance(code, str) and code.lower() not in ("0x", "0x0", ""), None
+        except BPError as e:
+            has, why = None, _find_text(str(e), REVERT_TEXT)
+        sym, nam, d = _find_string(meta[3 * i]), _find_string(meta[3 * i + 1]), _uint_result(meta[3 * i + 2], ["uint8"])
+        if not has:
+            depth = {"status": NOT_MEASURED, "usdValue": None, "usd": NOT_MEASURED, "blockNumber": str(n), "rungs": [],
+                     "reason": why or "no contract code at this block"}
+        else:
+            depth = _find_depth(cid, a, d, n)
+        found.append({"address": a, "chainId": cid, "sources": c["sources"], "symbol": _find_text(sym, FIND_TEXT),
+                      "name": _find_text(nam, FIND_TEXT), "decimals": d, "blockNumber": str(n), "hasCode": has,
+                      **({"codeError": why} if why else {}), "depth": depth,
+                      **{k: {"status": NOT_MEASURED, "reason": v} for k, v in _FIND_NM.items()}})
+    ranked = sorted(found, key=lambda c: (0, -int(c["depth"]["usdValue"])) if c["depth"]["status"] == "measured" else (1, 0))
+    dm = [int(c["depth"]["usdValue"]) for c in ranked if c["depth"]["status"] == "measured"]
+    for r, c in enumerate(ranked, 1):
+        c["rank"] = r
+    for c in ranked[:1]:
+        if c["depth"]["status"] == "measured" and (len(dm) < 2 or dm[0] > dm[1]):
+            c["label"] = FIND_LABEL
+    warnings = [FIND_QUERY_SEEN] + [f"source {s} failed: its proposals are missing" for s in api["failed"]]
+    if omitted:
+        warnings.append(f"{omitted} more candidate(s) not shown: see omittedAddresses"
+                        + (f" ({len(nm)} of them not measured by the source)" if nm else ""))
+    return {"choice": FIND_NO_CHOICE, "candidateSource": "centralized", "warnings": warnings, "query": q,
+            "chainId": cid, "candidates": ranked, "sources": api["sources"], "omitted": omitted, "omittedAddresses": oa,
+            **({"omittedNotMeasured": nm} if nm is not None else {}), "basis": FIND_BASIS}
