@@ -213,11 +213,21 @@ def _uint(v, what: str) -> int:
 
 # ---- network -----------------------------------------------------------------------------------
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A 3xx is never followed, to another origin or the same one: it surfaces as an HTTPError, so the request fails."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None   # no new request: the 3xx is raised as it came
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 def _http(url: str, body=None, secret: str | None = None):
     req = urllib.request.Request(url, data=None if body is None else json.dumps(body).encode(),
                                  headers={"content-type": "application/json", "user-agent": UA})
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+        with _OPENER.open(req, timeout=TIMEOUT) as r:
             return json.loads(r.read(4_000_000))
     except Exception as e:  # never echo a URL: an RPC URL may carry a key
         msg = str(getattr(e, "code", "") or type(e).__name__)

@@ -195,6 +195,8 @@ MUTANTS = {
     "M161 find answer chain id type not checked": ('if not _same_chain(r.get("chainId"), cid):', 'if r.get("chainId") != cid:'),
     "M162 find candidate chain id type not checked": ('if not _same_chain(c.get("chainId"), cid):', 'if c.get("chainId") != cid:'),
     "M163 slippage type not checked": ("if type(slippage_bps) is not int:", "if False:"),
+    "M164 redirect followed (default opener)": ("with _OPENER.open(req, timeout=TIMEOUT) as r:", "with urllib.request.urlopen(req, timeout=TIMEOUT) as r:"),
+    "M165 redirect handler follows": ("return None   # no new request: the 3xx is raised as it came", "return super().redirect_request(req, fp, code, msg, headers, newurl)"),
 }
 
 # Known survivors: these two also survive on main. Kept here so CI fails only on a NEW survivor.
