@@ -11,6 +11,7 @@ provides_tools:
   - blazephoenix_quote
   - blazephoenix_verify_calldata
   - blazephoenix_usd_value
+  - blazephoenix_find_token
   - blazephoenix_chains
 requires_env:
   - name: BLAZEPHOENIX_RPC_BASE

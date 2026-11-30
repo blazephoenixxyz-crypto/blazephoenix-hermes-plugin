@@ -4,6 +4,7 @@ a fake node: the Node of tests/test_usd.py, extended with symbol()/name() and et
 Each test names the mutant that turns it red (see tests/mutants.py, which runs them)."""
 
 import importlib.util
+import json
 import pathlib
 import sys
 
@@ -356,3 +357,49 @@ def test_a_failed_source_is_a_warning_and_its_error_is_scrubbed(find):
     assert r["sources"][0] == {"name": "coingecko", "ok": True}
     s = r["sources"][1]
     assert s["ok"] is False and "[redacted]" in s["error"] and "456789abcdef" not in s["error"].lower()
+
+
+# ---- the tool: manifest, registration, schema, handler --------------------------------------------------------
+
+def _plugin(name):
+    spec = importlib.util.spec_from_file_location(name, ROOT / "__init__.py", submodule_search_locations=[str(ROOT)])
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_tool_is_in_the_manifest_and_registered():
+    mod = _plugin("bpplugin_find")
+    assert "  - blazephoenix_find_token\n" in (ROOT / "plugin.yaml").read_text()
+    got = {}
+    mod.register(type("C", (), {"register_tool": lambda self, **k: got.update({k["name"]: k})})())
+    t = got["blazephoenix_find_token"]
+    assert t["schema"] is mod.FIND and t["handler"] is mod.find_token and t["toolset"] == "blazephoenix"
+    props = mod.FIND["parameters"]["properties"]
+    assert set(props) == {"chain", "query", "sources"} and mod.FIND["parameters"]["required"] == ["query"]
+    assert props["sources"]["enum"] == ["onchain", "centralized"]   # only values the tool answers
+
+
+def test_handler_default_is_refused_with_no_request(monkeypatch):
+    mod = _plugin("bpplugin_find_default")
+    for cid in bp.CHAINS:
+        monkeypatch.delenv(bp._rpc_env(cid), raising=False)
+
+    def no_io(*a, **k):
+        raise AssertionError("no request may leave on a refusal")
+    monkeypatch.setattr(mod.bp, "_http", no_io)
+    monkeypatch.setattr(mod.bp, "rpc", no_io)
+    out = json.loads(mod.find_token({"query": "USDC"}))
+    assert out["ok"] is False and out["code"] == "onchain_discovery_unavailable"
+    out = json.loads(mod.find_token({"query": "USDC", "sources": "centralized"}))
+    assert out == {"ok": False, "code": "rpc_required", "error": out["error"]}   # no node: nothing leaves
+
+
+def test_handler_passes_chain_query_and_sources(find, monkeypatch):
+    mod = _plugin("bpplugin_find_args")
+    monkeypatch.setattr(mod, "bp", bp)
+    find()   # installs the fake node and search on bp
+    out = json.loads(mod.find_token({"chain": "base", "query": " TOK ", "sources": "centralized"}))
+    assert out["ok"] is True and out["result"]["query"] == "TOK" and out["result"]["chainId"] == 8453
+    assert out["result"]["candidates"][0]["address"] == T

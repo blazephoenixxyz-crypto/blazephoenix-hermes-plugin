@@ -366,12 +366,13 @@ def test_no_answer_carries_the_configured_url(monkeypatch):  # mutants: M84 (sea
     monkeypatch.setenv("BLAZEPHOENIX_RPC_ARBITRUM", url)
     nested = {"a": [f"node {url} said", {"b": "at " + url.split("://")[1]}]}
     args = {"chain": "base", "token_in": "WETH", "token_out": "USDC", "amount_in": "1", "min_out": "1",
-            "recipient": "0x" + "11" * 20, "token": "WETH", "to": "0x", "data": "0x"}
+            "recipient": "0x" + "11" * 20, "token": "WETH", "to": "0x", "data": "0x", "query": "WETH",
+            "sources": "centralized"}
 
     def boom(*a, **k):
         raise mod.bp.BPError("rpc_error", f"your RPC {url} failed", details={"where": [url.split("://")[1]]})
     for handler, name in [(mod.quote, "quote"), (mod.verify_calldata, "verify_swap"), (mod.usd_value, "usd_value"),
-                          (mod.chains, "chains")]:
+                          (mod.find_token, "find_token"), (mod.chains, "chains")]:
         monkeypatch.setattr(mod.bp, name, lambda *a, **k: nested)
         ok = handler(args)
         assert json.loads(ok)["ok"] is True and "ARB0123456789abcdef" not in ok and "[redacted]" in ok, name
