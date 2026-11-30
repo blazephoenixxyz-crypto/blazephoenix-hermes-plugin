@@ -596,6 +596,14 @@ def test_verify_tool_accepts_the_suffix_on_base_only(monkeypatch):  # mutant: M9
 
 # ---- quote: the node's canExecute gates the transaction ---------------------------------------
 
+HEAD = {"number": "0x10", "hash": "0x" + "ab" * 32}
+
+
+def _node(url, method, params):
+    """A fake node for quote(): Base chain id, one block header at "latest"; any other read answers the chain id."""
+    return dict(HEAD) if method == "eth_getBlockByNumber" else hex(8453)
+
+
 def _quote(monkeypatch, *, can_execute, min_out, hosted_verdict, server, tx=None):
     """quote() with the network replaced: the node returns the fixture preview with canExecute set,
     and the hosted decode is either honest (txError, no tx) or a liar (a coherent tx anyway)."""
@@ -607,7 +615,7 @@ def _quote(monkeypatch, *, can_execute, min_out, hosted_verdict, server, tx=None
     else:
         dec["txError"] = {"code": "not_executable", "message": "route cannot execute now"}
     monkeypatch.setenv("BLAZEPHOENIX_RPC_BASE", "https://node.invalid")
-    monkeypatch.setattr(bp, "rpc", lambda url, method, params: hex(8453))
+    monkeypatch.setattr(bp, "rpc", _node)
     monkeypatch.setattr(bp, "_round", lambda *a: (REQ, pv, dec))
     monkeypatch.setattr(bp.time, "time", lambda: NOW)
     return bp.quote("base", TIN, TOUT, str(AMT), recipient=RCP, min_out=min_out)
@@ -757,7 +765,7 @@ def _quote_x(monkeypatch, x, server="honest", min_out=None):
     if x is not None and not x.get("reverted"):
         x.setdefault("samePath", True)
     monkeypatch.setenv("BLAZEPHOENIX_RPC_BASE", "https://node.invalid")
-    monkeypatch.setattr(bp, "rpc", lambda url, method, params: hex(8453))
+    monkeypatch.setattr(bp, "rpc", _node)
     monkeypatch.setattr(bp, "read_exact", lambda *a: x)
     monkeypatch.setattr(bp, "_round", lambda *a: (REQ, pv, dec))
     monkeypatch.setattr(bp.time, "time", lambda: NOW)
@@ -790,6 +798,41 @@ def test_quote_refuses_a_tx_signed_below_the_dry_run_minimum(monkeypatch):  # mu
     with pytest.raises(bp.BPError) as e:
         _quote_x(monkeypatch, {"net": net, "route": PV["route"], "raw": "0x"})
     assert e.value.code == "calldata_mismatch"
+
+
+
+# ---- one block for the preview and the dry-run, pinned by hash -----------------------------------
+
+def _quote_pin(monkeypatch, head):
+    """quote() with a fake node whose "latest" header is `head`: returns the block tag each read got."""
+    seen = []
+    monkeypatch.setenv("BLAZEPHOENIX_RPC_BASE", "https://node.invalid")
+    monkeypatch.setattr(bp, "rpc", lambda url, method, params: head if method == "eth_getBlockByNumber" else hex(8453))
+    monkeypatch.setattr(bp, "read_exact", lambda *a: seen.append(("dry-run", a[-1])))
+    monkeypatch.setattr(bp, "_round", lambda *a: seen.append(("preview", a[-1])) or (REQ, copy.deepcopy(PV), {"ok": True}))
+    monkeypatch.setattr(bp.time, "time", lambda: NOW)
+    bp.quote("base", TIN, TOUT, str(AMT), min_out=str(MIN))
+    return seen
+
+
+@pytest.mark.parametrize("hexes", ["ab", "AB", "0f"])
+def test_quote_pins_preview_and_dry_run_to_one_block_hash(monkeypatch, hexes):  # mutants: M168, M169, red on f562351
+    """A pin by number reads the block that replaced it after a reorg at the same height, and both reads would
+    still claim one block; the hash pin (EIP-1898, requireCanonical) makes the node refuse instead."""
+    seen = _quote_pin(monkeypatch, {"number": "0x10", "hash": "0x" + hexes * 32})
+    pin = {"blockHash": "0x" + hexes.lower() * 32, "requireCanonical": True}
+    assert seen == [("dry-run", pin), ("preview", pin)]
+
+
+@pytest.mark.parametrize("head", [None, "0x10", {"number": "0x10"}, {"hash": "0x" + "ab" * 32},
+                                  {"number": "0x10", "hash": "0x" + "ab" * 31 + "a"},
+                                  {"number": "0x10", "hash": "0x" + "ab" * 32 + "a"},
+                                  {"number": "0x10", "hash": "0x" + "zz" * 32}, {"number": 16, "hash": "0x" + "ab" * 32}])
+def test_quote_refuses_a_block_it_cannot_pin(monkeypatch, head):  # mutant: M168, red on f562351
+    """No header, no number, a short, long or non-hex hash: rpc_error before any read, never a pin by number."""
+    with pytest.raises(bp.BPError) as e:
+        _quote_pin(monkeypatch, head)
+    assert e.value.code == "rpc_error"
 
 
 # ---- chain ids: an int, never a bool or a float that compares equal ------------------------------

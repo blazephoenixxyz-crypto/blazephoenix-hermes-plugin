@@ -643,7 +643,7 @@ def quote(chain, token_in: str, token_out: str, amount_in, recipient: str | None
     url = rpc_url(cid)
     if int(rpc(url, "eth_chainId", []), 16) != cid:
         raise BPError("rpc_wrong_chain", f"your RPC for {CHAINS[cid]['name']} serves another chain")
-    block = rpc(url, "eth_blockNumber", [])   # preview and dry-run read the same block
+    _n, block = _snapshot(url, "latest")   # preview and dry-run read the same block, pinned by hash (EIP-1898)
     x = read_exact(cid, url, tin, tout, amt, block)
     req, pv, dec = _round(cid, url, tin, tout, amt, mn or 1, rcp, slip, x, block)
     exact_net = x["net"] if x and not x.get("reverted") and x["samePath"] else None

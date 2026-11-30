@@ -199,6 +199,8 @@ MUTANTS = {
     "M165 redirect handler follows": ("return None   # no new request: the 3xx is raised as it came", "return super().redirect_request(req, fp, code, msg, headers, newurl)"),
     "M166 no total deadline": ("t.join(TIMEOUT)", "t.join()"),
     "M167 timeout not reported as such": ("if t.is_alive():", "if False:"),
+    "M168 quote pinned by number": ('_n, block = _snapshot(url, "latest")', 'block = rpc(url, "eth_blockNumber", [])'),
+    "M169 quote pinned by the snapshot number": ('_n, block = _snapshot(url, "latest")', 'block = hex(_snapshot(url, "latest")[0])'),
 }
 
 # Known survivors: these two also survive on main. Kept here so CI fails only on a NEW survivor.
