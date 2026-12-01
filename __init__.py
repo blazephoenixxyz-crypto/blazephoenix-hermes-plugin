@@ -73,9 +73,11 @@ USD = {
     "description": (
         "What an amount of a token is worth in the chain's dollar token (USDC; USDG on Robinhood Chain, taken as "
         "1 USD), measured on the user's OWN RPC: the pinned Quoter prices the token directly and through WETH and "
-        "the tokens its route touches (at most 8 vias of at most 2 hops), all in one Multicall3 eth_call at one "
-        "block. The value is the LEAST of the measured vias (net of the fee, including price impact) and the "
-        "spread between vias is returned. A via that fails is 'not measured', never 0; if none is measured the "
+        "the tokens its route touches (at most 8 vias of at most 2 hops), all in Multicall3 eth_calls pinned to one "
+        "block hash. The value is the LEAST of the measured vias (net of the fee, including price impact) and the "
+        "spread between vias is returned. unitPrice is the MARGINAL price, read at a small reference size of the "
+        "token in the same block, not value / amount; impactBps is how far the value falls below the amount at that "
+        "price. A via that fails is 'not measured', never 0; if none is measured the "
         "value is 'not measured'. Show it with its label, e.g. 'USD (via USDC)'."
     ),
     "parameters": {

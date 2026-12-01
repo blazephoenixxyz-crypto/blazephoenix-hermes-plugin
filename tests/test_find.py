@@ -120,6 +120,32 @@ def test_one_block_pinned_by_hash_for_every_read(find):
     assert r["candidates"][0]["depth"]["blockNumber"] == str(num)
 
 
+def _routed_rungs():
+    """Each depth rung's direct route goes through X[0]: usd_value discovers that via and reads it again."""
+    p = {}
+    for k, o in zip(bp.FIND_RUNGS, [2_000_000, 2_000_000_000, 2_000_000_000_000]):
+        amt = 10**18 * k
+        p[(T, D, amt)] = (o, [(T, X[0], amt), (X[0], D, 10**6)])
+        p[(T, X[0], amt)] = (10**24, [(T, X[0], amt)])   # worth more than the direct: the direct stays the min
+    p[(X[0], D, 10**6)] = (4_000_000, [(X[0], D, 10**6)])
+    return p
+
+
+@pytest.mark.parametrize("routed, calls", [
+    (False, [3, 6, 6, 6]),                    # no via discovered: one aggregate per rung
+    (True, [3, 6, 6, 6, 6, 6, 6]),           # a discovered via: the 2nd aggregate reads only the vias (1 + 3 + 2)
+])
+def test_depth_reads_no_reference_ladder(find, routed, calls):
+    # mutants: M185 (find reads the ladder), M186 (ladder off whenever a via is discovered)
+    # Red at 62635c4: [3, 6, 10, 6, 12, 6, 12] and [3, 6, 12, 6, 14, 6, 14]. A depth is the usdValue of each rung,
+    # never its marginal price: the reference ladder of usd_value is not read for it.
+    n, r = find(plans=_routed_rungs() if routed else None)
+    assert n.calls == calls
+    d = r["candidates"][0]["depth"]
+    assert (d["status"], d["usdValue"]) == ("measured", str(2 * 10**12))
+    assert [g["usdValue"] for g in d["rungs"]] == ["2000000", "2000000000", "2000000000000"]
+
+
 # ---- depth: rungs, decimals, the dollar token, no code ---------------------------------------------------------
 
 @pytest.mark.parametrize("outs, best", [([5_000_000, 9_000_000_000, 7_000_000_000], "9000000000"),
