@@ -256,6 +256,8 @@ FILE_MUTANTS = {
         '    if body.get("chain") != chain or not', '    if not')],
     "TP15 fixture byte changed": [("tests/fixtures/thirdparty-golden.json",
         '"generated": "2026-11-30"', '"generated": "2026-11-31"')],
+    "TP16 nav gap as (p / nav - 1) * 1e4": [("thirdparty.py",
+        "        x = (p - nav) * 1e4 / nav\n", "        x = (p / nav - 1) * 1e4\n")],
 }
 
 # Known survivors: none today, every mutant above is killed. A name listed here would not fail CI.

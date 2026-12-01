@@ -21,6 +21,7 @@ Mutants (tests/mutants.py, FILE_MUTANTS), each red here:
   TP13 identity checked only for a listed answer      -> golden *_other_address_is_unavailable cases
   TP14 identity check skips the chain                 -> golden issuer_not_listed_other_chain_is_unavailable
   TP15 one byte of the fixture changed                -> test_golden_fixture_is_the_shared_copy (sha256 pin, same in SDK and MCP)
+  TP16 nav gap as (p / nav - 1) * 1e4                 -> test_nav_gap_exact_half_bp_ties
 """
 import copy
 import hashlib
@@ -240,7 +241,7 @@ def test_tool_is_registered_with_a_closed_schema():
     assert set(p["properties"]) == {"chain", "address"} and p["additionalProperties"] is False
     assert "no advice" in schema["description"] and "not our on-chain breaker" in schema["description"]
     assert not [k for k in COMMON["forbiddenOutputKeys"] if k in schema["description"]]
-    assert len(got) == 5
+    assert len(got) == 6       # five on main (find_token included) plus this one
 
 
 # ---- #7: what a hostile provider echoes is sealed like every other answer -----------------------
@@ -294,9 +295,9 @@ def test_round_half_away_from_zero():
              28.5: 29, -27.5: -28}
     assert {x: tp._round_half_away(x) for x in cases} == cases
     assert all(type(tp._round_half_away(x)) is int for x in cases)
-    # Parity with the SDK: (p / nav - 1) * 1e4 is exactly -9999.5 here, and goes to -10000.
+    # Parity with the SDK: (p - nav) * 1e4 / nav is exactly -9999.5 here, and goes to -10000.
     ok = {"status": "ok", "basisUnverified": False, "navUsd": 1}
-    assert (0.000049999999999994466 / 1 - 1) * 1e4 == -9999.5
+    assert (0.000049999999999994466 - 1) * 1e4 / 1 == -9999.5
     assert tp.nav_gap_bps(0.000049999999999994466, ok) == -10000
 
 
@@ -313,6 +314,15 @@ def test_nav_gap_bps():
         assert tp.nav_gap_bps(nav, sig) is None
     sndk = tp.stockguard_nav(8453, "0xb200000000000000000000397293Cb8cda9a10c5", fetch=Provider(serve()))
     assert sndk["basisUnverified"] is True and tp.nav_gap_bps(sndk["navUsd"], sndk) is None
+
+
+def test_nav_gap_exact_half_bp_ties():
+    # Same cases as the SDK: 19999 over 20000 is exactly -0.5 bp; (p / nav - 1) * 1e4 would round it to 0.
+    def ok(nav):
+        return {"status": "ok", "basisUnverified": False, "navUsd": nav}
+    assert [tp.nav_gap_bps(19999, ok(20000)), tp.nav_gap_bps(20001, ok(20000))] == [-1, 1]
+    assert [tp.nav_gap_bps(19999.0002, ok(20000)), tp.nav_gap_bps(20000.9998, ok(20000))] == [0, 0]
+    assert tp.nav_gap_bps(100, ok(1e-308)) is None and tp.nav_gap_bps(1e308, ok(1e-10)) is None
 
 
 def test_timeout_boundary(release):

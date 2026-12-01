@@ -259,7 +259,9 @@ def nav_gap_bps(price_usd_per_token, nav_signal):
     if p is None or nav is None or p <= 0 or nav <= 0:
         return None
     try:
-        x = (p / nav - 1) * 1e4
+        # (p - nav) * 1e4 / nav, as the SDK: an exact half (19999 over 20000 is -0.5) stays exact,
+        # where (p / nav - 1) * 1e4 gives -0.49999999999994493 and rounds to 0.
+        x = (p - nav) * 1e4 / nav
     except (OverflowError, ZeroDivisionError):
         return None
     if not math.isfinite(x):

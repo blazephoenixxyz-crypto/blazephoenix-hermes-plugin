@@ -50,9 +50,9 @@ The Router also enforces the minimum output on-chain: a worse fill reverts.
 ## Tests
 
 ```bash
-python -m pytest            # 590 offline tests: ABI codec vs eth-abi, selectors, verification, Phoenix Check, USD value, token search
+python -m pytest            # 736 offline tests: ABI codec vs eth-abi, selectors, verification, Phoenix Check, USD value, token search
 BLAZEPHOENIX_RPC_BASE=<your Base node> python -m pytest   # + 12 live tests on Base, including a lying-server suite
-python tests/mutants.py     # 159 code mutants, each must turn the suite red
+python tests/mutants.py     # 188 code mutants, each must turn the suite red
 ```
 
 Offline tests need the test-only pins in `tests/requirements.txt` (`pytest`, plus `eth-abi` and `pycryptodome` for the differential codec and selector tests, which skip when they are missing). The Hermes host module `agent.secret_scope` is stubbed in `tests/conftest.py` when no host is installed.
