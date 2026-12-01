@@ -131,9 +131,9 @@ MUTANTS = {
     "M106 fee rounded down": ('"net": out - (out * FEE_BPS + 9_999) // 10_000', '"net": out - (out * FEE_BPS) // 10_000'),
     "M107 dry-run sent on any path": ('send = x is not None and (x.get("reverted") or same_path(x["route"], pv["route"]))', 'send = x is not None'),
     "M108 execution gate dropped": ('elif xc["verdict"] in ("danger", "blocked"):', 'elif False:'),
-    "M109 quote ignores the dry-run": ('"amountOut": str(exact_net or pv["netOut"])', '"amountOut": str(pv["netOut"])'),
+    "M109 quote ignores the dry-run": ('"amountOut": str(pv["netOut"] if exact_net is None else exact_net)', '"amountOut": str(pv["netOut"])'),
     "M110 verdict ignores execution": ('max(impact, xv, key=RANK.get)', 'impact'),
-    "M111 tx minimum not raised": ("verify_min = max(mn, exact_net - exact_net * slip // 10_000) if exact_net else mn", "verify_min = mn"),
+    "M111 tx minimum not raised": ("verify_min = max(exact_net - exact_net * slip // 10_000, 1)", "verify_min = mn"),
 }
 
 # Known survivors: these two also survive on main. Kept here so CI fails only on a NEW survivor.

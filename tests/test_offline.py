@@ -784,3 +784,28 @@ def test_quote_refuses_a_tx_signed_below_the_dry_run_minimum(monkeypatch):  # mu
     with pytest.raises(bp.BPError) as e:
         _quote_x(monkeypatch, {"net": net, "route": PV["route"], "raw": "0x"})
     assert e.value.code == "calldata_mismatch"
+
+
+def test_same_path_compares_the_aux_id_not_the_amounts():
+    r2 = copy.deepcopy(PV["route"])
+    r2[0][0][4][0][7] += 1                                       # amountIn of the leg: may differ
+    r2[0][0][4][0][8] += 1                                       # expectedOut of the leg: may differ
+    assert bp.same_path(r2, PV["route"])
+    r2[0][0][4][0][9] = "0x" + "22" * 32                         # auxId selects a V4 pool: may not differ
+    assert not bp.same_path(r2, PV["route"])
+
+
+def test_quote_keeps_an_exact_zero(monkeypatch):
+    out = _quote_x(monkeypatch, {"net": 0, "route": PV["route"], "raw": "0x"}, min_out=str(MIN))
+    assert out["amountOut"] == "0" and out["amountOutBasis"] == "exact" and "unsignedTx" not in out
+
+
+def test_quote_signs_the_dry_run_minimum_even_when_below_the_preview_one(monkeypatch):
+    asked = []
+    net = PV["netOut"] - PV["netOut"] // 100                      # dry-run 1% under the preview, slippage 50 bps
+    monkeypatch.setattr(bp, "read_exact", lambda *a: {"net": net, "route": PV["route"], "raw": "0x", "samePath": True})
+    monkeypatch.setenv("BLAZEPHOENIX_RPC_BASE", "https://node.invalid")
+    monkeypatch.setattr(bp, "rpc", lambda url, method, params: hex(8453))
+    monkeypatch.setattr(bp, "_round", lambda cid, url, tin, tout, amt, mn, *a: (asked.append(mn), (REQ, copy.deepcopy(PV), {"ok": True, "checks": {"verdict": "ok"}}))[1])
+    bp.quote("base", TIN, TOUT, str(AMT), recipient=RCP)
+    assert asked[-1] == net - net * 50 // 10_000 and asked[-1] < asked[-2]
