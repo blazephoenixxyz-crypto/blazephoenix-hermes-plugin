@@ -11,6 +11,7 @@ Tools:
 - `blazephoenix_usd_value`: what an amount of a token is worth in dollars, derived on-chain.
 - `blazephoenix_find_token`: candidate addresses for a token name or symbol, never a pick. Proposals come from a search (`sources: centralized`: the chain and the query go to blazephoenix.xyz, which asks CoinGecko and Dexscreener); code, symbol, name, decimals and depth are read on your own node at one block.
 - `blazephoenix_chains`: chains, pinned Router and Quoter addresses, token symbols, and whether an RPC is set.
+- `blazephoenix_third_party_signals`: optional extra checks by independent teams (StockGuard NAV reference on Base, Proof of Stock issuer list on Base and Robinhood Chain). Separate from the quote; never changes it or the Phoenix Check.
 
 ## USD value
 

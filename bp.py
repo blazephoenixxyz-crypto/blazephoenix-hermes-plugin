@@ -25,7 +25,7 @@ import urllib.parse
 import urllib.request
 
 API = "https://blazephoenix.xyz"
-UA = "blazephoenix-hermes/1.0.0"
+UA = "blazephoenix-hermes/1.1.0"
 TIMEOUT = 20
 
 # Protocol 1.0.0 deployments (@blazephoenix/sdk src/deployments.ts and src/constants.ts).
@@ -1275,3 +1275,31 @@ def find_token(chain, query, sources="onchain") -> dict:
     return {"choice": FIND_NO_CHOICE, "candidateSource": "centralized", "warnings": warnings, "query": q,
             "chainId": cid, "candidates": ranked, "sources": api["sources"], "omitted": omitted, "omittedAddresses": oa,
             **({"omittedNotMeasured": nm} if nm is not None else {}), "basis": FIND_BASIS}
+
+
+def _tp():
+    # Imported on first use: the quote and verify paths never load it.
+    try:
+        from . import thirdparty
+    except ImportError:
+        import thirdparty
+    return thirdparty
+
+
+def third_party_signals(chain, address, *, fetch=None) -> dict:
+    """Optional extra checks by independent teams (StockGuard NAV reference, Proof of Stock issuer list).
+
+    Separate from quote() and verify_swap(): nothing here feeds a quote, a
+    Phoenix Check verdict or calldata. Each provider failure is that signal's
+    own status "unavailable"; this never fails because a provider did.
+    """
+    cid = resolve_chain(chain)
+    tp = _tp()
+    issuer = tp.proof_of_stock_issuer(cid, address, fetch=fetch)
+    nav = tp.stockguard_nav(cid, address, fetch=fetch)
+    return {
+        "chainId": cid,
+        "about": "Extra optional checks by independent teams; they never change the quote or the Phoenix Check.",
+        "stockguard": nav,
+        "proofofstock": issuer,
+    }

@@ -125,6 +125,29 @@ CHAINS = {
 }
 
 
+THIRD_PARTY = {
+    "name": "blazephoenix_third_party_signals",
+    "description": (
+        "Optional extra checks on a token by independent teams, separate from the quote: they never change a "
+        "quote, the Phoenix Check or calldata. StockGuard (Base): a read-only NAV reference for tokenized stocks "
+        "that shows the gap, no advice (the StockGuard web API, not our on-chain breaker); premiumBps is "
+        "StockGuard's own figure. Proof of Stock (Base, Robinhood Chain): whether the address is on the issuer's "
+        "own list, or imitates a listed symbol. Only the chain and the token address leave the machine (StockGuard "
+        "gets no user data at all). A provider that fails or is slow gives status 'unavailable' for that signal "
+        "only. Show each signal with its label 'Third-party data source' and its note."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "chain": _CHAIN,
+            "address": {"type": "string", "description": "token contract address (0x + 40 hex)"},
+        },
+        "required": ["address"],
+        "additionalProperties": False,
+    },
+}
+
+
 def _run(fn) -> str:
     try:
         out = {"ok": True, "result": fn()}
@@ -166,9 +189,15 @@ def chains(args: dict, **kwargs) -> str:
     return _run(bp.chains)
 
 
+def third_party_signals(args: dict, **kwargs) -> str:
+    return _run(lambda: bp.third_party_signals(args.get("chain"), args.get("address", "")))
+
+
 def register(ctx):
     ctx.register_tool(name=QUOTE["name"], toolset="blazephoenix", schema=QUOTE, handler=quote)
     ctx.register_tool(name=VERIFY["name"], toolset="blazephoenix", schema=VERIFY, handler=verify_calldata)
     ctx.register_tool(name=USD["name"], toolset="blazephoenix", schema=USD, handler=usd_value)
     ctx.register_tool(name=FIND["name"], toolset="blazephoenix", schema=FIND, handler=find_token)
     ctx.register_tool(name=CHAINS["name"], toolset="blazephoenix", schema=CHAINS, handler=chains)
+    ctx.register_tool(name=THIRD_PARTY["name"], toolset="blazephoenix", schema=THIRD_PARTY,
+                      handler=third_party_signals)

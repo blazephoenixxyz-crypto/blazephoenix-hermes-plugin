@@ -1,5 +1,5 @@
 name: blazephoenix
-version: "1.0.0"
+version: "1.1.0"
 description: "BlazePhoenix swap quotes measured on your own RPC and verified locally: net output, Phoenix Check verdict and field-by-field verified unsigned calldata. Never signs, never holds keys."
 author: Mitra
 license: MIT
@@ -13,6 +13,7 @@ provides_tools:
   - blazephoenix_usd_value
   - blazephoenix_find_token
   - blazephoenix_chains
+  - blazephoenix_third_party_signals
 requires_env:
   - name: BLAZEPHOENIX_RPC_BASE
     description: "Your own Base RPC URL (any provider). Quotes run as an eth_call on this node; it is never sent to BlazePhoenix."
