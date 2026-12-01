@@ -73,9 +73,11 @@ USD = {
     "description": (
         "What an amount of a token is worth in the chain's dollar token (USDC; USDG on Robinhood Chain, taken as "
         "1 USD), measured on the user's OWN RPC: the pinned Quoter prices the token directly and through WETH and "
-        "the tokens its route touches (at most 8 vias of at most 2 hops), all in one Multicall3 eth_call at one "
-        "block. The value is the LEAST of the measured vias (net of the fee, including price impact) and the "
-        "spread between vias is returned. A via that fails is 'not measured', never 0; if none is measured the "
+        "the tokens its route touches (at most 8 vias of at most 2 hops), all in Multicall3 eth_calls pinned to one "
+        "block hash. The value is the LEAST of the measured vias (net of the fee, including price impact) and the "
+        "spread between vias is returned. unitPrice is the MARGINAL price, read at a small reference size of the "
+        "token in the same block, not value / amount; impactBps is how far the value falls below the amount at that "
+        "price. A via that fails is 'not measured', never 0; if none is measured the "
         "value is 'not measured'. Show it with its label, e.g. 'USD (via USDC)'."
     ),
     "parameters": {
@@ -87,6 +89,30 @@ USD = {
             "block": {"type": "string", "description": "optional: block number to measure at (default latest)"},
         },
         "required": ["token", "amount_in"],
+        "additionalProperties": False,
+    },
+}
+
+FIND = {
+    "name": "blazephoenix_find_token",
+    "description": (
+        "Candidate contract addresses for a token name or symbol, never a pick. With sources='centralized' the chain "
+        "and the query (nothing else) go to blazephoenix.xyz, which asks CoinGecko and Dexscreener for proposals; "
+        "each proposal (at most 10) is then read on the user's OWN RPC at one block: contract code, symbol, name, "
+        "decimals, and depth (the largest USD value measured for 1, 1,000 and 1,000,000 whole tokens). Text from the "
+        "node and the search is cleaned of control characters and never carries the RPC URL. Only the deepest "
+        "candidate gets a label, and only when it is strictly deepest. sources='onchain' (the default) is not "
+        "available in this plugin and answers onchain_discovery_unavailable. Show every address; let the user choose."
+    ),
+    "parameters": {
+        "type": "object",
+        "properties": {
+            "chain": _CHAIN,
+            "query": {"type": "string", "description": "token name or symbol, 1 to 100 characters"},
+            "sources": {"type": "string", "enum": ["onchain", "centralized"],
+                        "description": "where proposals come from (default onchain, not available here)"},
+        },
+        "required": ["query"],
         "additionalProperties": False,
     },
 }
@@ -132,6 +158,10 @@ def usd_value(args: dict, **kwargs) -> str:
                                      args.get("block")))
 
 
+def find_token(args: dict, **kwargs) -> str:
+    return _run(lambda: bp.find_token(args.get("chain"), args.get("query", ""), args.get("sources", "onchain")))
+
+
 def chains(args: dict, **kwargs) -> str:
     return _run(bp.chains)
 
@@ -140,4 +170,5 @@ def register(ctx):
     ctx.register_tool(name=QUOTE["name"], toolset="blazephoenix", schema=QUOTE, handler=quote)
     ctx.register_tool(name=VERIFY["name"], toolset="blazephoenix", schema=VERIFY, handler=verify_calldata)
     ctx.register_tool(name=USD["name"], toolset="blazephoenix", schema=USD, handler=usd_value)
+    ctx.register_tool(name=FIND["name"], toolset="blazephoenix", schema=FIND, handler=find_token)
     ctx.register_tool(name=CHAINS["name"], toolset="blazephoenix", schema=CHAINS, handler=chains)

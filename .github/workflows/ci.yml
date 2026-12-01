@@ -24,12 +24,12 @@ jobs:
       - run: python -m pip install -r tests/requirements.txt
       # A skipped offline test is a hole, not a pass: fail if anything is skipped.
       - run: |
-          python -m pytest tests/test_offline.py -q -rs | tee pytest.out
+          python -m pytest tests/test_offline.py tests/test_find.py -q -rs | tee pytest.out
           ! grep -Eq "[0-9]+ skipped" pytest.out
 
   mutants:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

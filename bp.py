@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import base64
 import json
+from fractions import Fraction
 import re
+import threading
 import time
 import unicodedata
 import urllib.parse
@@ -186,9 +188,8 @@ def resolve_chain(chain) -> int:
 
 
 def _addr(a: str, what: str) -> str:
-    if not (isinstance(a, str) and len(a) == 42 and a.startswith("0x")):
+    if not (isinstance(a, str) and re.fullmatch(r"0x[0-9a-fA-F]{40}", a)):
         raise BPError("bad_request", f"{what}: expected a 0x address (40 hex characters)")
-    int(a, 16)
     return a.lower()
 
 
@@ -214,12 +215,46 @@ def _uint(v, what: str) -> int:
 
 # ---- network -----------------------------------------------------------------------------------
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A 3xx is never followed, to another origin or the same one: it surfaces as an HTTPError, so the request fails."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None   # no new request: the 3xx is raised as it came
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 def _http(url: str, body=None, secret: str | None = None):
     req = urllib.request.Request(url, data=None if body is None else json.dumps(body).encode(),
                                  headers={"content-type": "application/json", "user-agent": UA})
+    box = {}
+    deadline = time.monotonic() + TIMEOUT
+
+    def run():   # TIMEOUT bounds each socket wait; the join below bounds the whole request (a body that drips)
+        try:
+            with _OPENER.open(req, timeout=TIMEOUT) as r:
+                buf = bytearray()
+                while len(buf) < 4_000_000:
+                    if time.monotonic() > deadline:   # nobody waits any more: stop, and `with` closes the socket
+                        raise TimeoutError("no complete answer within TIMEOUT")
+                    part = r.read1(min(65_536, 4_000_000 - len(buf)))
+                    if not part:
+                        break
+                    buf += part
+                box["value"] = json.loads(bytes(buf))
+        except Exception as e:  # handed back to the caller's thread below
+            box["error"] = e
+
+    t = threading.Thread(target=run, name="bp-http", daemon=True)
+    t.start()
+    t.join(TIMEOUT)
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
-            return json.loads(r.read(4_000_000))
+        if t.is_alive():
+            raise TimeoutError("no complete answer within TIMEOUT")
+        if "error" in box:
+            raise box["error"]
+        return box["value"]
     except Exception as e:  # never echo a URL: an RPC URL may carry a key
         msg = str(getattr(e, "code", "") or type(e).__name__)
         raise BPError("network", f"request to {'your RPC' if secret else urllib.parse.urlsplit(url).netloc} failed ({msg})") from None
@@ -559,6 +594,11 @@ def verify_swap(cid: int, tx: dict, *, token_in: str, token_out: str, amount_in:
 
 # ---- quote -------------------------------------------------------------------------------------
 
+def _same_chain(v, cid: int) -> bool:
+    """A chain id from an answer is the same chain only as an int: True or 1.0 compare equal to 1 and are refused."""
+    return type(v) is int and v == cid
+
+
 def _round(cid: int, url: str, tin: str, tout: str, amt: int, min_out: int, recipient, slip: int,
            x=None, block: str = "latest"):
     c = CHAINS[cid]
@@ -575,7 +615,8 @@ def _round(cid: int, url: str, tin: str, tout: str, amt: int, min_out: int, reci
     want = {"chainId": cid, "tokenIn": tin, "tokenOut": tout, "amountIn": str(amt), "userMinOut": str(min_out)}
     got = {k: (str(req.get(k, "")).lower() if k.startswith("token") else req.get(k) if k == "chainId" else str(req.get(k)))
            for k in want}
-    if (got != want or str(call.get("to", "")).lower() != c["quoter"].lower() or call.get("data") != data
+    if (got != want or not _same_chain(req.get("chainId"), cid)
+            or str(call.get("to", "")).lower() != c["quoter"].lower() or call.get("data") != data
             or str((prep.get("contracts") or {}).get("router", "")).lower() != c["router"].lower()):
         raise BPError("prepare_mismatch", "prepare does not match the pinned Quoter/Router and your request: refused")
     raw = rpc(url, "eth_call", [{"to": c["quoter"], "data": data}, block])
@@ -604,14 +645,16 @@ def quote(chain, token_in: str, token_out: str, amount_in, recipient: str | None
     cid = resolve_chain(chain)
     tin, tout, amt = resolve_token(cid, token_in), resolve_token(cid, token_out), _uint(amount_in, "amount_in")
     rcp = _addr(recipient, "recipient") if recipient else None
-    slip = int(slippage_bps)
+    if type(slippage_bps) is not int:
+        raise BPError("bad_request", "slippage_bps must be an integer (basis points), not a string, bool or float")
+    slip = slippage_bps
     if not 0 <= slip <= 5000:
         raise BPError("bad_request", "slippage_bps must be 0-5000")
     mn = _uint(min_out, "min_out") if min_out not in (None, "") else None
     url = rpc_url(cid)
     if int(rpc(url, "eth_chainId", []), 16) != cid:
         raise BPError("rpc_wrong_chain", f"your RPC for {CHAINS[cid]['name']} serves another chain")
-    block = rpc(url, "eth_blockNumber", [])   # preview and dry-run read the same block
+    _n, block = _snapshot(url, "latest")   # preview and dry-run read the same block, pinned by hash (EIP-1898)
     x = read_exact(cid, url, tin, tout, amt, block)
     req, pv, dec = _round(cid, url, tin, tout, amt, mn or 1, rcp, slip, x, block)
     exact_net = x["net"] if x and not x.get("reverted") and x["samePath"] else None
@@ -704,6 +747,89 @@ NOT_MEASURED = "not measured"
 USD_BASIS = ("Each via is the netOut the Quoter reports for A in one block: after the 0.28% fee, including price impact; "
              "an X -> dollar leg is priced at refX and scaled linearly. The value is the minimum over measured vias; "
              "the dollar token counts as 1 USD.")   # worker/usd.ts USD_BASIS, verbatim
+USD_PROBE_DIVISOR = 10_000  # the marginal price ladder, the SDK's numbers (usd.ts): the probe is 1/10_000 of a whole token,
+USD_LADDER_STEP = 1_000     # each rung multiplies it by STEP, and a rung that reads at least STEP dollar base units is final
+USD_LADDER_RUNGS = 4        # (its rounding is then at most 1/STEP of the value, the factor one rung adds)
+
+
+def usd_reference_sizes(dt, amt: int) -> list:
+    """SDK usdReferenceSizes: 10**dt * STEP**r // PROBE_DIVISOR for r < RUNGS (multiplied before dividing), each
+    capped at amt, so the reference is never larger than the amount; a size that rounds to 0 is skipped and a
+    duplicate after the cap ends the ladder."""
+    if not isinstance(dt, int) or not 0 <= dt <= 255:
+        return []
+    out = []
+    for r in range(USD_LADDER_RUNGS):
+        raw = 10**dt * USD_LADDER_STEP**r // USD_PROBE_DIVISOR
+        if raw <= 0:
+            continue
+        size = min(raw, amt)
+        if out and out[-1] == size:
+            break
+        out.append(size)
+        if size == amt:
+            break
+    return out
+
+
+def _reference(tok: str, amt: int, dt, rungs: list) -> dict:
+    """SDK referenceOf: each rung is the minimum over its measured vias; the chosen rung is the first that read at
+    least USD_LADDER_STEP, else the highest that measured. Readings at other sizes give no marginal price."""
+    rows = []
+    for size, vias in rungs:
+        got = [int(v["usd"]) for v in vias if v["status"] == "measured"]
+        rows.append({"amountIn": str(size), "usdValue": str(min(got)) if got else None, "vias": vias})
+
+    def no(why):
+        return {"rungs": rows, "chosen": None, "final": False, "reason": why}
+    if dt is None:
+        return no("the token's decimals() failed: no reference size")
+    want = usd_reference_sizes(dt, amt)
+    if not want:
+        return no("no reference size for these decimals")
+    if [s for s, _ in rungs] != want:
+        return no("the reference readings are not the reference sizes for these decimals")
+    for size, vias in rungs:   # every leg read at the rung size must be at the rung size, from the token
+        for v in vias:
+            if not v["legs"] or v["legs"][0]["amountIn"] != str(size) or v["legs"][0]["tokenIn"].lower() != tok:
+                return no("a reference via is not read at its rung size")
+    fin = next((i for i, g in enumerate(rows) if g["usdValue"] is not None and int(g["usdValue"]) >= USD_LADDER_STEP), None)
+    if fin is not None:
+        return {"rungs": rows, "chosen": fin, "final": True}
+    for i in range(len(rows) - 1, -1, -1):
+        if rows[i]["usdValue"] is not None:
+            return {"rungs": rows, "chosen": i, "final": False}
+    return no("no reference rung measured")
+
+
+def _marginal_at(amt: int, dt: int, dd, usd, size: int, ref_usd: int) -> dict:
+    """amt at the price of `ref_usd` dollar base units for `size` token base units; impact = 1 - usd / that, exact."""
+    out = {}
+    if dd is not None:
+        e18 = ref_usd * 10 ** (dt + 18) // (size * 10 ** dd)
+        if e18:
+            out["marginalUnitPrice"] = format_units(e18, 18)
+    mv = amt * ref_usd // size
+    if mv:
+        out["marginalUsdValue"] = str(mv)
+        if dd is not None:
+            out["marginalUsd"] = format_units(mv, dd)
+    if usd is not None:   # truncated toward zero, as the SDK's bigint division; never // (floor) nor float /
+        out["impactBps"] = int(Fraction((amt * ref_usd - usd * size) * 10_000, amt * ref_usd))
+    return out
+
+
+def usd_marginal(tok: str, amt: int, dt, dd, usd, rungs: list) -> dict:
+    """The marginal price of the token, read from the reference ladder `rungs` [(size, vias)], and what it says of amt.
+    Pure (no RPC): the same readings give the same fields as the SDK's usdFromVias (tests/fixtures parity vector)."""
+    reference = _reference(tok, amt, dt, rungs)
+    out = {"marginalUnitPrice": NOT_MEASURED, "marginalUsdValue": None, "marginalUsd": NOT_MEASURED,
+           "impactBps": None, "reference": reference}
+    if reference["chosen"] is None:
+        return out
+    g = reference["rungs"][reference["chosen"]]
+    size, ref_usd = int(g["amountIn"]), int(g["usdValue"])
+    return {**out, **_marginal_at(amt, dt, dd, usd, size, ref_usd)}
 
 
 def dollar_token(cid: int) -> tuple:
@@ -740,7 +866,7 @@ def _snapshot(url: str, tag: str) -> tuple:
     the block that replaced it after a reorg at the same height, and the height check would still pass."""
     h = rpc(url, "eth_getBlockByNumber", [tag, False])
     num, bh = (h.get("number"), h.get("hash")) if isinstance(h, dict) else (None, None)
-    if not (isinstance(num, str) and num.startswith("0x") and isinstance(bh, str) and len(bh) == 66
+    if not (isinstance(num, str) and re.fullmatch(r"0x[0-9a-fA-F]+", num) and isinstance(bh, str) and len(bh) == 66
             and bh.startswith("0x") and all(c in "0123456789abcdefABCDEF" for c in bh[2:])):
         raise BPError("rpc_error", "your RPC returned no block header to pin the measurement to")
     return int(num, 16), {"blockHash": bh.lower(), "requireCanonical": True}
@@ -875,7 +1001,7 @@ def _block_of(r, pin) -> int:
     return n
 
 
-def _measure(cid: int, tok: str, dol: str, weth: str, amt: int, n: int, at: dict, call):
+def _measure(cid: int, tok: str, dol: str, weth: str, amt: int, n: int, at: dict, call, ladder=True):
     """Every aggregate of one measurement at the block hash `at` (number n). The dollar token: its decimals;
     else (token decimals, dollar decimals, vias). Raises _SnapshotGone when the node stops serving that hash."""
     if tok == dol:   # the dollar token itself: 1 USD per unit; block and decimals still read on-chain
@@ -885,6 +1011,7 @@ def _measure(cid: int, tok: str, dol: str, weth: str, amt: int, n: int, at: dict
     specs = [([tok, dol], [(tok, dol, amt)])]
     if tok != weth:
         specs.append(([tok, weth, dol], [(tok, weth, amt), (weth, dol, 10**18)]))
+    base = list(specs)   # what a reference rung reads at its size: direct, and via WETH reusing the 1 WETH leg
 
     def calls(sp):
         return [_plan_call(cid, a, b, x) for _, legs in sp for a, b, x in legs]
@@ -895,16 +1022,26 @@ def _measure(cid: int, tok: str, dol: str, weth: str, amt: int, n: int, at: dict
     dt, dd = _uint_result(res[1], ["uint8"]), _uint_result(res[2], ["uint8"])
     vias, direct = _vias_from(res[3:], specs)
     found = _route_tokens(direct, {tok, dol, weth})[:MAX_VIAS - len(specs)] if direct else []
-    if found:   # every via again in ONE eth_call pinned at the same block HASH
+    sizes = usd_reference_sizes(dt, amt) if dt is not None and ladder else []   # find_token's depth: no ladder
+    rungs = []
+    if found or sizes:   # every via again, and the reference ladder, in ONE eth_call pinned at the same block HASH
         specs += [([tok, x, dol], [(tok, x, amt), (x, dol, ref)]) for x, ref in found]
-        res2 = call([_block_call(cid), *calls(specs)], at)
+        lad = [(a, b, s) for s in sizes for _, legs in base for a, b, _ in legs[:1]]
+        res2 = call([_block_call(cid), *calls(specs), *[_plan_call(cid, a, b, s) for a, b, s in lad]], at)
         if _uint_result(res2[0], ["uint256"]) != n:
             raise BPError("rpc_error", "your RPC did not honour the block pin of the second request")
         vias, _ = _vias_from(res2[1:], specs)
-    return dt, dd, vias
+        rr = res2[1 + len(calls(specs)):]
+        for j, s in enumerate(sizes):
+            sp = [(path, [(legs[0][0], legs[0][1], s), *legs[1:]]) for path, legs in base]
+            got = [rr[j * len(base)]]
+            if len(base) == 2:   # token -> WETH at the rung size; WETH -> dollar is the main read's (same block)
+                got += [rr[j * len(base) + 1], res2[3]]
+            rungs.append((s, _vias_from(got, sp)[0]))
+    return dt, dd, vias, rungs
 
 
-def usd_value(chain, token: str, amount_in, block=None) -> dict:
+def usd_value(chain, token: str, amount_in, block=None, *, ladder=True) -> dict:
     cid = resolve_chain(chain)
     weth = CHAINS[cid]["tokens"]["WETH"].lower()
     tok = weth if str(token).strip().upper() == "ETH" else resolve_token(cid, token)
@@ -916,7 +1053,8 @@ def usd_value(chain, token: str, amount_in, block=None) -> dict:
     out = {"chainId": cid, "version": 1, "label": f"USD (via {sym})", "dollarToken": dol,
            "dollarDecimals": None, "token": tok, "amountIn": str(amt), "tokenDecimals": None,
            "blockNumber": None, "usdValue": None, "usd": NOT_MEASURED, "unitPrice": NOT_MEASURED,
-           "vias": [], "spread": None, "rpc": {"requests": 0}, "basis": USD_BASIS}
+           "marginalUnitPrice": NOT_MEASURED, "marginalUsdValue": None, "marginalUsd": NOT_MEASURED, "impactBps": None,
+           "reference": None, "vias": [], "spread": None, "rpc": {"requests": 0}, "basis": USD_BASIS}
     url = rpc_url(cid)
     if int(rpc(url, "eth_chainId", []), 16) != cid:
         raise BPError("rpc_wrong_chain", f"your RPC for {CHAINS[cid]['name']} serves another chain")
@@ -932,7 +1070,7 @@ def usd_value(chain, token: str, amount_in, block=None) -> dict:
         if pin is not None and n != pin:
             raise BPError("rpc_error", "your RPC did not answer at the requested block")
         try:
-            got = _measure(cid, tok, dol, weth, amt, n, at, call)
+            got = _measure(cid, tok, dol, weth, amt, n, at, call, ladder)
         except _SnapshotGone:
             continue    # restart discovery on a new snapshot; never reuse candidates from the lost one
         break
@@ -945,23 +1083,193 @@ def usd_value(chain, token: str, amount_in, block=None) -> dict:
                    vias=[{"path": [dol], "status": "identity", "usd": str(amt), "legs": []}])
         if dd is not None:
             out.update(usd=format_units(amt, dd), unitPrice=format_units(amt * 10 ** (dd + 18) // (amt * 10 ** dd), 18))
+        out.update(_marginal_at(amt, dd, dd, amt, amt, amt))   # identity: 1 USD per unit, no impact, no ladder read
         return out
-    dt, dd, vias = got
-    for v in vias:   # a revert text is bytes from your node: the same question as rpc() asks of its error text,
+    dt, dd, vias, rungs = got
+    for v in vias + [v for _, rv in rungs for v in rv]:   # a revert text is bytes from your node: the same question as rpc() asks of its error text,
         # on the whole text: a cut first can leave the key less its last characters, which no piece matches
         if "reason" in v:
             clean = _scrub(v["reason"], url)
             v["reason"] = _capped(clean) if clean is not None else "call reverted (text withheld: it could carry your RPC key)"
     measured = [int(v["usd"]) for v in vias if v["status"] == "measured"]
     out.update(blockNumber=str(n), tokenDecimals=dt, dollarDecimals=dd, vias=vias, rpc={"requests": sent[0]})
+    usd = None
     if measured:
         usd = min(measured)   # conservative: the least any via says the amount is worth
         out["usdValue"] = str(usd)
         if dd is not None:
             out["usd"] = format_units(usd, dd)
-        if dt is not None and dd is not None:
-            out["unitPrice"] = format_units(usd * 10 ** (dt + 18) // (amt * 10 ** dd), 18)
+    out.update(usd_marginal(tok, amt, dt, dd, usd, rungs))
+    out["unitPrice"] = out["marginalUnitPrice"]   # the marginal price, no longer usdValue / amountIn (the average)
     if len(measured) >= 2:
         lo, hi = min(measured), max(measured)
         out["spread"] = {"min": str(lo), "max": str(hi), "diff": str(hi - lo), "bps": str((hi - lo) * 10_000 // hi)}
     return out
+
+
+# ---- find a token: proposals from a search, every fact about each one read on YOUR node ----------
+
+SEL_SYMBOL = "95d89b41"     # symbol()
+SEL_NAME = "06fdde03"       # name()
+FIND_MAX = 10               # candidates measured; the rest are reported in omitted/omittedAddresses, never dropped
+FIND_QUERY_MAX = 100
+FIND_TEXT = 64              # characters kept of a symbol, name or source name, counted after the scrub
+FIND_RUNGS = (1, 10**3, 10**6)   # whole tokens per depth rung (times 10**decimals)
+FIND_ONCHAIN = ("onchain", "both")
+FIND_STRIP = ("Cc", "Cf", "Cs", "Zl", "Zp")   # controls, format (bidi), surrogates, line/paragraph separators
+FIND_NO_CHOICE = "none: these are proposals, never a pick; compare the addresses and choose one yourself"
+FIND_LABEL = "deepest on your node"
+FIND_WITHHELD = "(text withheld: it could carry your RPC key)"
+FIND_QUERY_SEEN = ("your query (the chain and the text, nothing else) was sent to blazephoenix.xyz, which asks "
+                   "CoinGecko and Dexscreener; the candidates are their proposals, each then read on your own node")
+FIND_BASIS = ("Candidates are proposals of a search, never a pick. Each one is read on your node at one block: code, "
+              "symbol, name, decimals. Depth is the largest USD value (usd_value: the minimum over its vias) of 1, "
+              "1e3 and 1e6 whole tokens at that block. Liquidity and look-alike checks are not measured here.")
+_FIND_NM = {"liquidity": "pool liquidity is not read by this plugin",
+            "lookalike": "no look-alike detector in this plugin: compare the address yourself"}
+
+
+def _find_text(s, cap: int):
+    """Text from a token or a source, safe to show: controls, format (bidi) and separators out, every piece
+    of a configured RPC URL out (_redact; withheld when it cannot be done safely), any URL left keeps only its
+    scheme, and only then cut: a cut first can leave a key less its last characters, which no piece matches."""
+    if not isinstance(s, str):
+        return None
+    s = "".join(c for c in s if unicodedata.category(c) not in FIND_STRIP)
+    s = _redact(s, _secrets())
+    return FIND_WITHHELD if s is None else _URL.sub("://[redacted]", s)[:cap]
+
+
+def _find_addr(a) -> str:
+    try:
+        return _addr(a, "address")
+    except (BPError, ValueError):
+        raise BPError("source_mismatch", "the search answered an address that is not a 0x address") from None
+
+
+def _find_api(cid: int, query: str) -> dict:
+    """GET /api/token/find on blazephoenix.xyz: only the chain and the query leave this machine, never the RPC."""
+    r = _http(f"{API}/api/token/find?" + urllib.parse.urlencode({"chain": cid, "query": query}))
+    if not isinstance(r, dict) or r.get("ok") is not True:
+        err = _find_text(r.get("error"), REVERT_TEXT) if isinstance(r, dict) else None
+        raise BPError("source_error", "blazephoenix.xyz did not answer the search" + (f": {err}" if err else ""))
+    if not _same_chain(r.get("chainId"), cid):
+        raise BPError("source_mismatch", "the search answered for another chain")
+    cands, seen = [], set()
+    for c in r.get("candidates") if isinstance(r.get("candidates"), list) else []:
+        a = _find_addr(c.get("address") if isinstance(c, dict) else None)
+        if not _same_chain(c.get("chainId"), cid):
+            raise BPError("source_mismatch", "the search proposed a token on another chain")
+        if a in seen:
+            raise BPError("source_mismatch", "the search proposed the same address twice")
+        seen.add(a)
+        src = c.get("sources") if isinstance(c.get("sources"), list) else []
+        cands.append({"address": a, "sources": [_find_text(s, FIND_TEXT) for s in src if isinstance(s, str)]})
+    om = r.get("omitted")
+    oa = r.get("omittedAddresses") if isinstance(r.get("omittedAddresses"), list) else []
+    nm = None if "omittedNotMeasured" not in r else r["omittedNotMeasured"]
+    sources = [{"name": _find_text(s.get("name"), FIND_TEXT), "ok": s.get("ok") is True,
+                **({"error": _find_text(s["error"], REVERT_TEXT)} if isinstance(s.get("error"), str) else {})}
+               for s in (r.get("sources") if isinstance(r.get("sources"), list) else []) if isinstance(s, dict)]
+    failed = [_find_text(s, FIND_TEXT) for s in r.get("failedSources") or [] if isinstance(s, str)]
+    return {"candidates": cands, "omitted": om if isinstance(om, int) and not isinstance(om, bool) and om >= 0 else len(oa),
+            "omittedAddresses": [_find_addr(a) for a in oa],
+            "omittedNotMeasured": None if nm is None else [_find_addr(a) for a in (nm if isinstance(nm, list) else [])],
+            "sources": sources, "failed": failed}
+
+
+def _find_string(r):
+    """A string return of symbol()/name(), or None: a bytes32 return or anything that does not decode."""
+    ok, ret = r
+    if not ok:
+        return None
+    try:
+        (b,) = abi_decode(["bytes"], _hex(ret))
+        return bytes.fromhex(b[2:]).decode("utf-8")
+    except (BPError, ValueError):
+        return None
+
+
+def _find_depth(cid: int, tok: str, d, n: int) -> dict:
+    out = {"status": NOT_MEASURED, "usdValue": None, "usd": NOT_MEASURED, "blockNumber": str(n), "rungs": []}
+    if tok == dollar_token(cid)[1]:
+        return {**out, "reason": "the dollar token itself: 1 USD per unit by definition, not a depth"}
+    if d is None:
+        return {**out, "reason": "decimals() did not answer at this block: no amount to measure"}
+    best = None
+    for k in FIND_RUNGS:
+        amt = 10**d * k
+        try:
+            v = usd_value(cid, tok, str(amt), block=n, ladder=False)   # a depth is the usdValue: no marginal read
+            got, usd, why = v["usdValue"], v["usd"], None if v["usdValue"] is not None else "no via measured at this block"
+        except BPError as e:
+            got, usd, why = None, NOT_MEASURED, str(e)
+        out["rungs"].append({"amountIn": str(amt), "status": NOT_MEASURED if got is None else "measured",
+                             "usdValue": got, "usd": usd, **({"reason": _find_text(why, REVERT_TEXT)} if why else {})})
+        if got is not None and (best is None or int(got) > int(best[0])):
+            best = (got, usd)
+    if best is None:
+        return {**out, "reason": "no rung measured at this block"}
+    return {**out, "status": "measured", "usdValue": best[0], "usd": best[1]}
+
+
+def find_token(chain, query, sources="onchain") -> dict:
+    """Candidates for a token name or symbol. sources="onchain" (the default) is not available here; "centralized"
+    asks blazephoenix.xyz (CoinGecko, Dexscreener) for proposals, then reads each one on YOUR node at one block."""
+    cid = resolve_chain(chain)
+    q = query.strip() if isinstance(query, str) else ""
+    if not 0 < len(q) <= FIND_QUERY_MAX:
+        raise BPError("bad_request", f"query: a token name or symbol, 1 to {FIND_QUERY_MAX} characters")
+    src = str(sources if sources is not None else "onchain").strip().lower()
+    if src in FIND_ONCHAIN:
+        raise BPError("onchain_discovery_unavailable",
+                      "on-chain discovery is not available in this plugin yet; sources=centralized asks blazephoenix.xyz "
+                      "(which asks CoinGecko and Dexscreener) for proposals, each then read on your own node")
+    if src != "centralized":
+        raise BPError("bad_request", "sources: onchain or centralized")
+    url = rpc_url(cid)
+    if int(rpc(url, "eth_chainId", []), 16) != cid:
+        raise BPError("rpc_wrong_chain", f"your RPC for {CHAINS[cid]['name']} serves another chain")
+    api = _find_api(cid, q)
+    shown, excess = api["candidates"][:FIND_MAX], [c["address"] for c in api["candidates"][FIND_MAX:]]
+    oa, nm, omitted = excess + api["omittedAddresses"], api["omittedNotMeasured"], api["omitted"] + len(excess)
+    if nm is not None:
+        nm = excess + nm    # never read on your node: absence would read as a measurement
+    n, at = _snapshot(url, "latest")
+    try:
+        meta = _multicall(url, [_call3(c["address"], s) for c in shown for s in (SEL_SYMBOL, SEL_NAME, SEL_DECIMALS)], at) \
+            if shown else []
+    except _SnapshotGone:
+        raise BPError("rpc_error", "your RPC stopped serving the block the probe is pinned to") from None
+    found = []
+    for i, c in enumerate(shown):
+        a = c["address"]
+        try:
+            code = rpc(url, "eth_getCode", [a, at])
+            has, why = isinstance(code, str) and code.lower() not in ("0x", "0x0", ""), None
+        except BPError as e:
+            has, why = None, _find_text(str(e), REVERT_TEXT)
+        sym, nam, d = _find_string(meta[3 * i]), _find_string(meta[3 * i + 1]), _uint_result(meta[3 * i + 2], ["uint8"])
+        if not has:
+            depth = {"status": NOT_MEASURED, "usdValue": None, "usd": NOT_MEASURED, "blockNumber": str(n), "rungs": [],
+                     "reason": why or "no contract code at this block"}
+        else:
+            depth = _find_depth(cid, a, d, n)
+        found.append({"address": a, "chainId": cid, "sources": c["sources"], "symbol": _find_text(sym, FIND_TEXT),
+                      "name": _find_text(nam, FIND_TEXT), "decimals": d, "blockNumber": str(n), "hasCode": has,
+                      **({"codeError": why} if why else {}), "depth": depth,
+                      **{k: {"status": NOT_MEASURED, "reason": v} for k, v in _FIND_NM.items()}})
+    ranked = sorted(found, key=lambda c: (0, -int(c["depth"]["usdValue"])) if c["depth"]["status"] == "measured" else (1, 0))
+    dm = [int(c["depth"]["usdValue"]) for c in ranked if c["depth"]["status"] == "measured"]
+    for r, c in enumerate(ranked, 1):
+        c["rank"] = r
+    for c in ranked[:1]:
+        if c["depth"]["status"] == "measured" and (len(dm) < 2 or dm[0] > dm[1]):
+            c["label"] = FIND_LABEL
+    warnings = [FIND_QUERY_SEEN] + [f"source {s} failed: its proposals are missing" for s in api["failed"]]
+    if omitted:
+        warnings.append(f"{omitted} more candidate(s) not shown: see omittedAddresses"
+                        + (f" ({len(nm)} of them not measured by the source)" if nm else ""))
+    return {"choice": FIND_NO_CHOICE, "candidateSource": "centralized", "warnings": warnings, "query": q,
+            "chainId": cid, "candidates": ranked, "sources": api["sources"], "omitted": omitted, "omittedAddresses": oa,
+            **({"omittedNotMeasured": nm} if nm is not None else {}), "basis": FIND_BASIS}

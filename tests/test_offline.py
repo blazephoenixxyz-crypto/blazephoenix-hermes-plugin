@@ -366,12 +366,13 @@ def test_no_answer_carries_the_configured_url(monkeypatch):  # mutants: M84 (sea
     monkeypatch.setenv("BLAZEPHOENIX_RPC_ARBITRUM", url)
     nested = {"a": [f"node {url} said", {"b": "at " + url.split("://")[1]}]}
     args = {"chain": "base", "token_in": "WETH", "token_out": "USDC", "amount_in": "1", "min_out": "1",
-            "recipient": "0x" + "11" * 20, "token": "WETH", "to": "0x", "data": "0x"}
+            "recipient": "0x" + "11" * 20, "token": "WETH", "to": "0x", "data": "0x", "query": "WETH",
+            "sources": "centralized"}
 
     def boom(*a, **k):
         raise mod.bp.BPError("rpc_error", f"your RPC {url} failed", details={"where": [url.split("://")[1]]})
     for handler, name in [(mod.quote, "quote"), (mod.verify_calldata, "verify_swap"), (mod.usd_value, "usd_value"),
-                          (mod.chains, "chains")]:
+                          (mod.find_token, "find_token"), (mod.chains, "chains")]:
         monkeypatch.setattr(mod.bp, name, lambda *a, **k: nested)
         ok = handler(args)
         assert json.loads(ok)["ok"] is True and "ARB0123456789abcdef" not in ok and "[redacted]" in ok, name
@@ -595,6 +596,14 @@ def test_verify_tool_accepts_the_suffix_on_base_only(monkeypatch):  # mutant: M9
 
 # ---- quote: the node's canExecute gates the transaction ---------------------------------------
 
+HEAD = {"number": "0x10", "hash": "0x" + "ab" * 32}
+
+
+def _node(url, method, params):
+    """A fake node for quote(): Base chain id, one block header at "latest"; any other read answers the chain id."""
+    return dict(HEAD) if method == "eth_getBlockByNumber" else hex(8453)
+
+
 def _quote(monkeypatch, *, can_execute, min_out, hosted_verdict, server, tx=None):
     """quote() with the network replaced: the node returns the fixture preview with canExecute set,
     and the hosted decode is either honest (txError, no tx) or a liar (a coherent tx anyway)."""
@@ -606,7 +615,7 @@ def _quote(monkeypatch, *, can_execute, min_out, hosted_verdict, server, tx=None
     else:
         dec["txError"] = {"code": "not_executable", "message": "route cannot execute now"}
     monkeypatch.setenv("BLAZEPHOENIX_RPC_BASE", "https://node.invalid")
-    monkeypatch.setattr(bp, "rpc", lambda url, method, params: hex(8453))
+    monkeypatch.setattr(bp, "rpc", _node)
     monkeypatch.setattr(bp, "_round", lambda *a: (REQ, pv, dec))
     monkeypatch.setattr(bp.time, "time", lambda: NOW)
     return bp.quote("base", TIN, TOUT, str(AMT), recipient=RCP, min_out=min_out)
@@ -697,7 +706,12 @@ def test_read_exact_tells_revert_from_unreadable(monkeypatch, answer, want):  # 
         return answer
     monkeypatch.setattr(bp, "_http", fake)
     x = bp.read_exact(8453, "https://node.invalid", TIN, TOUT, AMT)
-    assert (x and "reverted") == want if want else x is None
+    assert x == {"reverted": True} if want else x is None
+
+
+def test_find_addr_rejects_underscored_hex():  # CodeRabbit #11: int(a, 16) accepts "_"
+    with pytest.raises(bp.BPError):
+        bp._find_addr("0x1_" + "2" * 38)
 
 
 def test_read_exact_deducts_the_fee_rounded_up(monkeypatch):  # mutant: M106 (fee rounded down)
@@ -751,7 +765,7 @@ def _quote_x(monkeypatch, x, server="honest", min_out=None):
     if x is not None and not x.get("reverted"):
         x.setdefault("samePath", True)
     monkeypatch.setenv("BLAZEPHOENIX_RPC_BASE", "https://node.invalid")
-    monkeypatch.setattr(bp, "rpc", lambda url, method, params: hex(8453))
+    monkeypatch.setattr(bp, "rpc", _node)
     monkeypatch.setattr(bp, "read_exact", lambda *a: x)
     monkeypatch.setattr(bp, "_round", lambda *a: (REQ, pv, dec))
     monkeypatch.setattr(bp.time, "time", lambda: NOW)
@@ -786,6 +800,109 @@ def test_quote_refuses_a_tx_signed_below_the_dry_run_minimum(monkeypatch):  # mu
     assert e.value.code == "calldata_mismatch"
 
 
+
+# ---- one block for the preview and the dry-run, pinned by hash -----------------------------------
+
+def _quote_pin(monkeypatch, head):
+    """quote() with a fake node whose "latest" header is `head`: returns the block tag each read got."""
+    seen = []
+    monkeypatch.setenv("BLAZEPHOENIX_RPC_BASE", "https://node.invalid")
+    monkeypatch.setattr(bp, "rpc", lambda url, method, params: head if method == "eth_getBlockByNumber" else hex(8453))
+    monkeypatch.setattr(bp, "read_exact", lambda *a: seen.append(("dry-run", a[-1])))
+    monkeypatch.setattr(bp, "_round", lambda *a: seen.append(("preview", a[-1])) or (REQ, copy.deepcopy(PV), {"ok": True}))
+    monkeypatch.setattr(bp.time, "time", lambda: NOW)
+    bp.quote("base", TIN, TOUT, str(AMT), min_out=str(MIN))
+    return seen
+
+
+@pytest.mark.parametrize("hexes", ["ab", "AB", "0f"])
+def test_quote_pins_preview_and_dry_run_to_one_block_hash(monkeypatch, hexes):  # mutants: M168, M169, red on f562351
+    """A pin by number reads the block that replaced it after a reorg at the same height, and both reads would
+    still claim one block; the hash pin (EIP-1898, requireCanonical) makes the node refuse instead."""
+    seen = _quote_pin(monkeypatch, {"number": "0x10", "hash": "0x" + hexes * 32})
+    pin = {"blockHash": "0x" + hexes.lower() * 32, "requireCanonical": True}
+    assert seen == [("dry-run", pin), ("preview", pin)]
+
+
+@pytest.mark.parametrize("head", [None, "0x10", {"number": "0x10"}, {"hash": "0x" + "ab" * 32},
+                                  {"number": "0x10", "hash": "0x" + "ab" * 31 + "a"},
+                                  {"number": "0x10", "hash": "0x" + "ab" * 32 + "a"},
+                                  {"number": "0x10", "hash": "0x" + "zz" * 32}, {"number": 16, "hash": "0x" + "ab" * 32}])
+def test_quote_refuses_a_block_it_cannot_pin(monkeypatch, head):  # mutant: M168, red on f562351
+    """No header, no number, a short, long or non-hex hash: rpc_error before any read, never a pin by number."""
+    with pytest.raises(bp.BPError) as e:
+        _quote_pin(monkeypatch, head)
+    assert e.value.code == "rpc_error"
+
+
+# ---- chain ids: an int, never a bool or a float that compares equal ------------------------------
+
+def _round_chain(monkeypatch, cid, chain_id):
+    """_round on chain `cid` with a fake hosted API whose prepare echoes chainId as `chain_id`."""
+    c = bp.CHAINS[cid]
+    data = "0x" + bp.SEL_PREVIEW + bp._enc(["address", "address", "uint256", "uint256"], [TIN, TOUT, AMT, MIN]).hex()
+
+    def http(url, body=None, secret=None):
+        if "/prepare" in url:
+            return {"ok": True, "request": {**REQ, "chainId": chain_id}, "call": {"to": c["quoter"], "data": data},
+                    "contracts": {"router": c["router"]}}
+        return {"ok": True, "amountOut": str(PV["netOut"]), "grossAmountOut": str(PV["grossOut"]),
+                "tokenIn": TIN, "tokenOut": TOUT}
+    monkeypatch.setattr(bp, "_http", http)
+    monkeypatch.setattr(bp, "rpc", lambda url, method, params: FX["result"])
+    return bp._round(cid, "https://node.invalid", TIN, TOUT, AMT, MIN, RCP, 50, None, "0x1")
+
+
+@pytest.mark.parametrize("cid,chain_id", [(1, True), (1, 1.0), (8453, 8453.0)])
+def test_round_refuses_a_chain_id_that_is_not_an_int(monkeypatch, cid, chain_id):  # mutant: M159, M160, M19, red on f562351
+    with pytest.raises(bp.BPError) as e:
+        _round_chain(monkeypatch, cid, chain_id)
+    assert e.value.code == "prepare_mismatch"
+
+
+def test_round_accepts_the_int_chain_id(monkeypatch):
+    req, _pv, _dec = _round_chain(monkeypatch, 1, 1)
+    assert req["chainId"] == 1
+
+
+# ---- slippage_bps: an int, never a string, a bool or a float -------------------------------------
+
+@pytest.mark.parametrize("slip", ["50", True, 50.0])
+def test_quote_refuses_a_slippage_that_is_not_an_int(monkeypatch, slip):  # mutant: M163, red on f562351
+    monkeypatch.delenv("BLAZEPHOENIX_RPC_BASE", raising=False)
+    with pytest.raises(bp.BPError) as e:
+        bp.quote("base", TIN, TOUT, str(AMT), slippage_bps=slip)
+    assert e.value.code == "bad_request" and "slippage_bps" in str(e.value)
+
+
+def test_quote_takes_an_int_slippage_past_validation(monkeypatch):
+    monkeypatch.delenv("BLAZEPHOENIX_RPC_BASE", raising=False)
+    with pytest.raises(bp.BPError) as e:
+        bp.quote("base", TIN, TOUT, str(AMT), slippage_bps=50)
+    assert e.value.code == "rpc_required"
+
+
+def test_quote_tool_refuses_a_string_slippage(monkeypatch):  # mutant: M163, red on f562351
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("bpplugin_slip", ROOT / "__init__.py", submodule_search_locations=[str(ROOT)])
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["bpplugin_slip"] = mod
+    spec.loader.exec_module(mod)
+    monkeypatch.delenv("BLAZEPHOENIX_RPC_BASE", raising=False)
+    out = json.loads(mod.quote({"chain": "base", "token_in": TIN, "token_out": TOUT, "amount_in": str(AMT),
+                                "slippage_bps": "50"}))
+    assert not out["ok"] and out["code"] == "bad_request" and "slippage_bps" in out["error"]
+
+
+@pytest.mark.parametrize("num", ["0xzz", "0x", "0x1g", "0x 1"])
+def test_snapshot_refuses_a_malformed_block_number(monkeypatch, num):  # mutant: M170, red on 02b4053
+    """A header whose number is not hex is the node's fault: rpc_error by name, never a bare ValueError."""
+    monkeypatch.setattr(bp, "rpc", lambda url, method, params: {"number": num, "hash": "0x" + "ab" * 32})
+    with pytest.raises(bp.BPError) as e:
+        bp._snapshot("https://node.invalid", "latest")
+    assert e.value.code == "rpc_error"
+
+
 def test_same_path_compares_the_aux_id_not_the_amounts():
     r2 = copy.deepcopy(PV["route"])
     r2[0][0][4][0][7] += 1                                       # amountIn of the leg: may differ
@@ -805,7 +922,7 @@ def test_quote_signs_the_dry_run_minimum_even_when_below_the_preview_one(monkeyp
     net = PV["netOut"] - PV["netOut"] // 100                      # dry-run 1% under the preview, slippage 50 bps
     monkeypatch.setattr(bp, "read_exact", lambda *a: {"net": net, "route": PV["route"], "raw": "0x", "samePath": True})
     monkeypatch.setenv("BLAZEPHOENIX_RPC_BASE", "https://node.invalid")
-    monkeypatch.setattr(bp, "rpc", lambda url, method, params: hex(8453))
+    monkeypatch.setattr(bp, "rpc", _node)
     monkeypatch.setattr(bp, "_round", lambda cid, url, tin, tout, amt, mn, *a: (asked.append(mn), (REQ, copy.deepcopy(PV), {"ok": True, "checks": {"verdict": "ok"}}))[1])
     bp.quote("base", TIN, TOUT, str(AMT), recipient=RCP)
     assert asked[-1] == net - net * 50 // 10_000 and asked[-1] < asked[-2]
