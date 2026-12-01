@@ -228,11 +228,20 @@ def _http(url: str, body=None, secret: str | None = None):
     req = urllib.request.Request(url, data=None if body is None else json.dumps(body).encode(),
                                  headers={"content-type": "application/json", "user-agent": UA})
     box = {}
+    deadline = time.monotonic() + TIMEOUT
 
     def run():   # TIMEOUT bounds each socket wait; the join below bounds the whole request (a body that drips)
         try:
             with _OPENER.open(req, timeout=TIMEOUT) as r:
-                box["value"] = json.loads(r.read(4_000_000))
+                buf = bytearray()
+                while len(buf) < 4_000_000:
+                    if time.monotonic() > deadline:   # nobody waits any more: stop, and `with` closes the socket
+                        raise TimeoutError("no complete answer within TIMEOUT")
+                    part = r.read1(min(65_536, 4_000_000 - len(buf)))
+                    if not part:
+                        break
+                    buf += part
+                box["value"] = json.loads(bytes(buf))
         except Exception as e:  # handed back to the caller's thread below
             box["error"] = e
 
@@ -762,7 +771,7 @@ def _snapshot(url: str, tag: str) -> tuple:
     the block that replaced it after a reorg at the same height, and the height check would still pass."""
     h = rpc(url, "eth_getBlockByNumber", [tag, False])
     num, bh = (h.get("number"), h.get("hash")) if isinstance(h, dict) else (None, None)
-    if not (isinstance(num, str) and num.startswith("0x") and isinstance(bh, str) and len(bh) == 66
+    if not (isinstance(num, str) and re.fullmatch(r"0x[0-9a-fA-F]+", num) and isinstance(bh, str) and len(bh) == 66
             and bh.startswith("0x") and all(c in "0123456789abcdefABCDEF" for c in bh[2:])):
         raise BPError("rpc_error", "your RPC returned no block header to pin the measurement to")
     return int(num, 16), {"blockHash": bh.lower(), "requireCanonical": True}

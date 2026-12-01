@@ -201,6 +201,8 @@ MUTANTS = {
     "M167 timeout not reported as such": ("if t.is_alive():", "if False:"),
     "M168 quote pinned by number": ('_n, block = _snapshot(url, "latest")', 'block = rpc(url, "eth_blockNumber", [])'),
     "M169 quote pinned by the snapshot number": ('_n, block = _snapshot(url, "latest")', 'block = hex(_snapshot(url, "latest")[0])'),
+    "M170 header number not checked as hex": ('re.fullmatch(r"0x[0-9a-fA-F]+", num)', 'num.startswith("0x")'),
+    "M171 worker reads past the deadline": ("if time.monotonic() > deadline:   # nobody waits any more", "if False:   # nobody waits any more"),
 }
 
 # Known survivors: none today, every mutant above is killed. A name listed here would not fail CI.

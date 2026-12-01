@@ -148,3 +148,46 @@ def test_http_takes_an_answer_inside_the_deadline(serve, monkeypatch, delay):
         time.sleep(delay)
         _json(h)
     assert bp._http(serve(route).url + "/x") == BODY
+
+
+def test_http_closes_an_abandoned_answer_after_the_deadline(serve, monkeypatch):  # mutant: M171, red on 02b4053
+    """After the caller's deadline nobody waits for the worker: it stops reading and closes the socket, so a body
+    that keeps dripping does not hold a socket and a thread open until it ends (here ~10 s)."""
+    monkeypatch.setattr(bp, "TIMEOUT", 0.4)
+    long_body = json.dumps(BODY).encode().ljust(500)
+    closed = threading.Event()
+
+    def route(h):
+        h.wfile.write(b"HTTP/1.0 200 OK\r\ncontent-type: application/json\r\ncontent-length: %d\r\n\r\n" % len(long_body))
+        h.wfile.flush()
+        try:
+            for i in range(len(long_body)):
+                h.wfile.write(long_body[i:i + 1])
+                h.wfile.flush()
+                time.sleep(0.02)
+        except (BrokenPipeError, ConnectionResetError):
+            closed.set()
+            raise
+
+    s = serve(route)
+    with pytest.raises(bp.BPError) as e:
+        bp._http(s.url + "/rpc", {"a": 1}, secret=s.url)
+    assert e.value.code == "network" and "(TimeoutError)" in str(e.value)
+    assert closed.wait(2.0), "the worker still holds the socket 2 s after the deadline"
+
+
+def test_http_reads_a_body_in_parts_inside_the_deadline(serve, monkeypatch):  # control for M171
+    """A body that comes in several parts inside TIMEOUT is still read whole."""
+    monkeypatch.setattr(bp, "TIMEOUT", 0.8)
+    raw = json.dumps(BODY).encode()
+    head = b"HTTP/1.0 200 OK\r\ncontent-type: application/json\r\ncontent-length: %d\r\n\r\n" % len(raw)
+
+    def route(h):
+        h.wfile.write(head)
+        for part in (raw[:10], raw[10:20], raw[20:]):
+            h.wfile.write(part)
+            h.wfile.flush()
+            time.sleep(0.05)
+
+    s = serve(route)
+    assert bp._http(s.url + "/rpc", {"a": 1}) == BODY

@@ -892,3 +892,12 @@ def test_quote_tool_refuses_a_string_slippage(monkeypatch):  # mutant: M163, red
     out = json.loads(mod.quote({"chain": "base", "token_in": TIN, "token_out": TOUT, "amount_in": str(AMT),
                                 "slippage_bps": "50"}))
     assert not out["ok"] and out["code"] == "bad_request" and "slippage_bps" in out["error"]
+
+
+@pytest.mark.parametrize("num", ["0xzz", "0x", "0x1g", "0x 1"])
+def test_snapshot_refuses_a_malformed_block_number(monkeypatch, num):  # mutant: M170, red on 02b4053
+    """A header whose number is not hex is the node's fault: rpc_error by name, never a bare ValueError."""
+    monkeypatch.setattr(bp, "rpc", lambda url, method, params: {"number": num, "hash": "0x" + "ab" * 32})
+    with pytest.raises(bp.BPError) as e:
+        bp._snapshot("https://node.invalid", "latest")
+    assert e.value.code == "rpc_error"
