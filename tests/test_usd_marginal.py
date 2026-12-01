@@ -94,16 +94,16 @@ def test_ladder_constants_are_the_sdk_ones():
     (6, 10**12, [100, 10**5, 10**8, 10**11]),
     (4, 10**12, [1, 1000, 10**6, 10**9]),                     # the probe is exactly one base unit
     (3, 10**12, [100, 10**5, 10**8]),                         # the probe rounds to 0: skipped, the next rungs kept
-    (0, 10**12, [100, 10**5]),                                # two rungs round to 0     (mutant M163: continue -> break)
+    (0, 10**12, [100, 10**5]),                                # two rungs round to 0     (mutant M176: continue -> break)
     (0, 50, [50]),                                            # first non-zero rung capped
     (255, 2**128 - 1, [2**128 - 1]),                          # the largest uint8 decimals
 ])
-def test_reference_sizes(dt, amt, want):  # mutants: M161 (cap dropped), M163 (continue -> break)
+def test_reference_sizes(dt, amt, want):  # mutants: M174 (cap dropped), M176 (continue -> break)
     assert bp.usd_reference_sizes(dt, amt) == want
 
 
 @pytest.mark.parametrize("dt", [None, -1, 256, 10**6, "18", 18.0])
-def test_reference_sizes_outside_uint8_are_none(dt):  # mutant: M164 (uint8 range check dropped)
+def test_reference_sizes_outside_uint8_are_none(dt):  # mutant: M177 (uint8 range check dropped)
     assert bp.usd_reference_sizes(dt, 10**30) == []
 
 
@@ -114,13 +114,13 @@ def test_parity_fixture_is_the_sdk_copy():
 
 
 @pytest.mark.parametrize("name", list(CASES))
-def test_parity_case(name):  # mutants: M159 (marginal := usd / amt), M160 (>= STEP), M162 (size check), M165 (min -> max), M166 (Fraction -> //)
+def test_parity_case(name):  # mutants: M172 (marginal := usd / amt), M173 (>= STEP), M175 (size check), M178 (min -> max), M179 (Fraction -> //)
     c = CASES[name]
     usd, out = from_readings(c["readings"])
     check(c["expect"], usd, out)
 
 
-def test_reference_reasons():  # mutants: M34 (decimals guard), M162 (size check)
+def test_reference_reasons():  # mutants: M34 (decimals guard), M175 (size check)
     _, out = from_readings(CASES["decimals unknown"]["readings"])
     assert out["reference"]["reason"] == "the token's decimals() failed: no reference size"
     _, out = from_readings(CASES["reference sizes that are not the derived ones"]["readings"])
@@ -141,13 +141,13 @@ SIZES = bp.usd_reference_sizes(18, 10**30)
 
 @pytest.mark.parametrize("first,chosen,final", [
     (bp.USD_LADDER_STEP - 1, 1, True), (bp.USD_LADDER_STEP, 0, True), (bp.USD_LADDER_STEP + 1, 0, True)])
-def test_a_rung_of_exactly_step_is_final(first, chosen, final):  # mutant: M160 (>= -> >)
+def test_a_rung_of_exactly_step_is_final(first, chosen, final):  # mutant: M173 (>= -> >)
     rungs = [rung(SIZES[0], first), rung(SIZES[1], 10**6)] + [rung(s, 10**9) for s in SIZES[2:]]
     ref = bp.usd_marginal(T, 10**30, 18, 6, None, rungs)["reference"]
     assert (ref["chosen"], ref["final"]) == (chosen, final)
 
 
-def test_no_final_rung_takes_the_highest_measured():  # mutant: M167 (lowest measured rung)
+def test_no_final_rung_takes_the_highest_measured():  # mutant: M180 (lowest measured rung)
     rungs = [rung(s, 10 + i) for i, s in enumerate(SIZES)]
     out = bp.usd_marginal(T, 10**30, 18, 6, None, rungs)
     assert (out["reference"]["chosen"], out["reference"]["final"]) == (3, False)
@@ -155,17 +155,17 @@ def test_no_final_rung_takes_the_highest_measured():  # mutant: M167 (lowest mea
 
 
 @pytest.mark.parametrize("tok,amount,why", [
-    (W, None, "a reference via is not read at its rung size"),        # read from another token  (mutant M169)
-    (T, SIZES[1] + 1, "a reference via is not read at its rung size"),  # read at another size   (mutant M168)
+    (W, None, "a reference via is not read at its rung size"),        # read from another token  (mutant M182)
+    (T, SIZES[1] + 1, "a reference via is not read at its rung size"),  # read at another size   (mutant M181)
 ])
-def test_a_rung_read_elsewhere_is_not_a_reference(tok, amount, why):  # mutants: M168, M169
+def test_a_rung_read_elsewhere_is_not_a_reference(tok, amount, why):  # mutants: M181, M182
     rungs = [rung(s, 10**6) for s in SIZES]
     rungs[1] = rung(SIZES[1], 10**6, tok=tok, amount=amount)
     out = bp.usd_marginal(T, 10**30, 18, 6, None, rungs)
     assert (out["reference"]["chosen"], out["reference"]["reason"], out["marginalUnitPrice"]) == (None, why, NM)
 
 
-def test_impact_truncates_toward_zero_both_signs():  # mutant: M166 (Fraction -> //)
+def test_impact_truncates_toward_zero_both_signs():  # mutant: M179 (Fraction -> //)
     amt = 10**18
     sizes = bp.usd_reference_sizes(18, amt)
     rungs = [rung(sizes[0], 3)] + [rung(s, 10**9) for s in sizes[1:]]   # rung 0 not final: rung 1, 1e17 -> 1e9, marginal 1e10
@@ -187,7 +187,7 @@ def plans_of(r):
 
 
 @pytest.mark.parametrize("name", DERIVED)
-def test_parity_case_end_to_end(node, name):  # mutants: M40, M64 (ladder not pinned), M170 (no WETH leg in a rung)
+def test_parity_case_end_to_end(node, name):  # mutants: M40, M64 (ladder not pinned), M183 (no WETH leg in a rung)
     c = CASES[name]
     r = c["readings"]
     tok = r["token"].lower()
@@ -200,7 +200,7 @@ def test_parity_case_end_to_end(node, name):  # mutants: M40, M64 (ladder not pi
     assert len(n.calls) == (2 if r["reference"] else 1)
 
 
-def test_one_million_weth_is_valued_at_its_exit_not_at_the_marginal(node):  # mutant: M159 (marginal := usd / amt)
+def test_one_million_weth_is_valued_at_its_exit_not_at_the_marginal(node):  # mutant: M172 (marginal := usd / amt)
     c = CASES["huge"]
     node(plans_of(c["readings"]))
     out = bp.usd_value("base", "WETH", c["readings"]["amountIn"])
@@ -226,7 +226,7 @@ def test_unknown_decimals_reads_no_ladder(node):  # mutant: M34 (decimals guard)
 
 
 @pytest.mark.parametrize("text", ["bad key KEY0123456789abcdef", "see node.invalid/v3/KEY0123456789abcdef"])
-def test_a_rung_revert_never_echoes_the_rpc_key(node, monkeypatch, text):  # mutant: M171 (rung vias not scrubbed)
+def test_a_rung_revert_never_echoes_the_rpc_key(node, monkeypatch, text):  # mutant: M184 (rung vias not scrubbed)
     plans = _usd.parity_plans()
     plans[(T, D, 10**14)] = error(text)
     node(plans)

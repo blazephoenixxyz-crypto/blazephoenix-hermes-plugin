@@ -180,8 +180,8 @@ MUTANTS = {
         "    api = _find_api(cid, q)",
         "!= cid and False:\n        raise BPError(\"rpc_wrong_chain\", f\"your RPC for {CHAINS[cid]['name']} serves another chain\")\n"
         "    api = _find_api(cid, q)"),
-    "M152 find answer chain not checked": ('if r.get("chainId") != cid:', "if False:"),
-    "M153 find candidate chain not checked": ('if c.get("chainId") != cid:\n            raise BPError("source_mismatch", "the search proposed a token',
+    "M152 find answer chain not checked": ('if not _same_chain(r.get("chainId"), cid):', "if False:"),
+    "M153 find candidate chain not checked": ('if not _same_chain(c.get("chainId"), cid):\n            raise BPError("source_mismatch", "the search proposed a token',
                                               'if False:\n            raise BPError("source_mismatch", "the search proposed a token'),
     "M154 find duplicate accepted": ('if a in seen:\n            raise BPError("source_mismatch", "the search proposed the same',
                                      'if False:\n            raise BPError("source_mismatch", "the search proposed the same'),
@@ -191,31 +191,44 @@ MUTANTS = {
     "M157 find source error not scrubbed": ('{"error": _find_text(s["error"], REVERT_TEXT)}', '{"error": s["error"]}'),
     "M158 find bad UTF-8 decoded with replacement": ('return bytes.fromhex(b[2:]).decode("utf-8")',
                                                      'return bytes.fromhex(b[2:]).decode("utf-8", "replace")'),
+    "M159 chain id compared by value only": ("return type(v) is int and v == cid", "return v == cid"),
+    "M160 prepare chain id type not checked": ('got != want or not _same_chain(req.get("chainId"), cid)\n', "got != want\n"),
+    "M161 find answer chain id type not checked": ('if not _same_chain(r.get("chainId"), cid):', 'if r.get("chainId") != cid:'),
+    "M162 find candidate chain id type not checked": ('if not _same_chain(c.get("chainId"), cid):', 'if c.get("chainId") != cid:'),
+    "M163 slippage type not checked": ("if type(slippage_bps) is not int:", "if False:"),
+    "M164 redirect followed (default opener)": ("with _OPENER.open(req, timeout=TIMEOUT) as r:", "with urllib.request.urlopen(req, timeout=TIMEOUT) as r:"),
+    "M165 redirect handler follows": ("return None   # no new request: the 3xx is raised as it came", "return super().redirect_request(req, fp, code, msg, headers, newurl)"),
+    "M166 no total deadline": ("t.join(TIMEOUT)", "t.join()"),
+    "M167 timeout not reported as such": ("if t.is_alive():", "if False:"),
+    "M168 quote pinned by number": ('_n, block = _snapshot(url, "latest")', 'block = rpc(url, "eth_blockNumber", [])'),
+    "M169 quote pinned by the snapshot number": ('_n, block = _snapshot(url, "latest")', 'block = hex(_snapshot(url, "latest")[0])'),
+    "M170 header number not checked as hex": ('re.fullmatch(r"0x[0-9a-fA-F]+", num)', 'num.startswith("0x")'),
+    "M171 worker reads past the deadline": ("if time.monotonic() > deadline:   # nobody waits any more", "if False:   # nobody waits any more"),
     # USD marginal price: the reference ladder (usd_reference_sizes, _reference, _marginal_at, _measure)
-    "M159 USD marginal := usdValue / amountIn": ('size, ref_usd = int(g["amountIn"]), int(g["usdValue"])',
+    "M172 USD marginal := usdValue / amountIn": ('size, ref_usd = int(g["amountIn"]), int(g["usdValue"])',
                                                   "size, ref_usd = amt, usd"),
-    "M160 USD final rung needs more than STEP": (">= USD_LADDER_STEP), None)", "> USD_LADDER_STEP), None)"),
-    "M161 USD reference size not capped at the amount": ("size = min(raw, amt)", "size = raw"),
-    "M162 USD reference sizes not checked": ("if [s for s, _ in rungs] != want:", "if False:"),
-    "M163 USD a rung that rounds to 0 ends the ladder": ("if raw <= 0:\n            continue", "if raw <= 0:\n            break"),
-    "M164 USD decimals outside uint8 accepted": ("not 0 <= dt <= 255", "False"),
-    "M165 USD rung value is the max over its vias": ("str(min(got)) if got", "str(max(got)) if got"),
-    "M166 USD impact floored": ("int(Fraction((amt * ref_usd - usd * size) * 10_000, amt * ref_usd))",
+    "M173 USD final rung needs more than STEP": (">= USD_LADDER_STEP), None)", "> USD_LADDER_STEP), None)"),
+    "M174 USD reference size not capped at the amount": ("size = min(raw, amt)", "size = raw"),
+    "M175 USD reference sizes not checked": ("if [s for s, _ in rungs] != want:", "if False:"),
+    "M176 USD a rung that rounds to 0 ends the ladder": ("if raw <= 0:\n            continue", "if raw <= 0:\n            break"),
+    "M177 USD decimals outside uint8 accepted": ("not 0 <= dt <= 255", "False"),
+    "M178 USD rung value is the max over its vias": ("str(min(got)) if got", "str(max(got)) if got"),
+    "M179 USD impact floored": ("int(Fraction((amt * ref_usd - usd * size) * 10_000, amt * ref_usd))",
                                 "(amt * ref_usd - usd * size) * 10_000 // (amt * ref_usd)"),
-    "M167 USD no final rung takes the lowest measured": ("for i in range(len(rows) - 1, -1, -1):", "for i in range(len(rows)):"),
-    "M168 USD rung leg size not checked": ('v["legs"][0]["amountIn"] != str(size) or ', "False or "),
-    "M169 USD rung leg token not checked": (' or v["legs"][0]["tokenIn"].lower() != tok:', ":"),
-    "M170 USD rung without its WETH via": ("if len(base) == 2:", "if False:"),
-    "M171 USD rung revert text not scrubbed": ("for v in vias + [v for _, rv in rungs for v in rv]:", "for v in vias:"),
+    "M180 USD no final rung takes the lowest measured": ("for i in range(len(rows) - 1, -1, -1):", "for i in range(len(rows)):"),
+    "M181 USD rung leg size not checked": ('v["legs"][0]["amountIn"] != str(size) or ', "False or "),
+    "M182 USD rung leg token not checked": (' or v["legs"][0]["tokenIn"].lower() != tok:', ":"),
+    "M183 USD rung without its WETH via": ("if len(base) == 2:", "if False:"),
+    "M184 USD rung revert text not scrubbed": ("for v in vias + [v for _, rv in rungs for v in rv]:", "for v in vias:"),
     # find_token's depth is the usdValue of each rung: usd_value's reference ladder is not read for it
     "M185 find reads the reference ladder": ("block=n, ladder=False)", "block=n, ladder=True)"),
     "M186 vias not read again without a ladder": ("    if found or sizes:", "    if sizes:"),
     "M187 USD ladder off by default": ("*, ladder=True) -> dict:", "*, ladder=False) -> dict:"),
 }
 
-# Known survivors: these two also survive on main. Kept here so CI fails only on a NEW survivor.
+# Known survivors: none today, every mutant above is killed. A name listed here would not fail CI.
 # Remove an entry once a test kills it (the run reports it below when that happens).
-KNOWN_ALIVE = {"M19 prepare not checked"}
+KNOWN_ALIVE = set()
 
 # Baseline: the unmutated suite must be green, otherwise every mutant would look "killed".
 base = subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", str(ROOT / "tests")], cwd=ROOT,

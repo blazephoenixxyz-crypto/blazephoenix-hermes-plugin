@@ -18,6 +18,7 @@ import base64
 import json
 from fractions import Fraction
 import re
+import threading
 import time
 import unicodedata
 import urllib.parse
@@ -214,12 +215,46 @@ def _uint(v, what: str) -> int:
 
 # ---- network -----------------------------------------------------------------------------------
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A 3xx is never followed, to another origin or the same one: it surfaces as an HTTPError, so the request fails."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None   # no new request: the 3xx is raised as it came
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 def _http(url: str, body=None, secret: str | None = None):
     req = urllib.request.Request(url, data=None if body is None else json.dumps(body).encode(),
                                  headers={"content-type": "application/json", "user-agent": UA})
+    box = {}
+    deadline = time.monotonic() + TIMEOUT
+
+    def run():   # TIMEOUT bounds each socket wait; the join below bounds the whole request (a body that drips)
+        try:
+            with _OPENER.open(req, timeout=TIMEOUT) as r:
+                buf = bytearray()
+                while len(buf) < 4_000_000:
+                    if time.monotonic() > deadline:   # nobody waits any more: stop, and `with` closes the socket
+                        raise TimeoutError("no complete answer within TIMEOUT")
+                    part = r.read1(min(65_536, 4_000_000 - len(buf)))
+                    if not part:
+                        break
+                    buf += part
+                box["value"] = json.loads(bytes(buf))
+        except Exception as e:  # handed back to the caller's thread below
+            box["error"] = e
+
+    t = threading.Thread(target=run, name="bp-http", daemon=True)
+    t.start()
+    t.join(TIMEOUT)
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
-            return json.loads(r.read(4_000_000))
+        if t.is_alive():
+            raise TimeoutError("no complete answer within TIMEOUT")
+        if "error" in box:
+            raise box["error"]
+        return box["value"]
     except Exception as e:  # never echo a URL: an RPC URL may carry a key
         msg = str(getattr(e, "code", "") or type(e).__name__)
         raise BPError("network", f"request to {'your RPC' if secret else urllib.parse.urlsplit(url).netloc} failed ({msg})") from None
@@ -558,6 +593,11 @@ def verify_swap(cid: int, tx: dict, *, token_in: str, token_out: str, amount_in:
 
 # ---- quote -------------------------------------------------------------------------------------
 
+def _same_chain(v, cid: int) -> bool:
+    """A chain id from an answer is the same chain only as an int: True or 1.0 compare equal to 1 and are refused."""
+    return type(v) is int and v == cid
+
+
 def _round(cid: int, url: str, tin: str, tout: str, amt: int, min_out: int, recipient, slip: int,
            x=None, block: str = "latest"):
     c = CHAINS[cid]
@@ -574,7 +614,8 @@ def _round(cid: int, url: str, tin: str, tout: str, amt: int, min_out: int, reci
     want = {"chainId": cid, "tokenIn": tin, "tokenOut": tout, "amountIn": str(amt), "userMinOut": str(min_out)}
     got = {k: (str(req.get(k, "")).lower() if k.startswith("token") else req.get(k) if k == "chainId" else str(req.get(k)))
            for k in want}
-    if (got != want or str(call.get("to", "")).lower() != c["quoter"].lower() or call.get("data") != data
+    if (got != want or not _same_chain(req.get("chainId"), cid)
+            or str(call.get("to", "")).lower() != c["quoter"].lower() or call.get("data") != data
             or str((prep.get("contracts") or {}).get("router", "")).lower() != c["router"].lower()):
         raise BPError("prepare_mismatch", "prepare does not match the pinned Quoter/Router and your request: refused")
     raw = rpc(url, "eth_call", [{"to": c["quoter"], "data": data}, block])
@@ -603,14 +644,16 @@ def quote(chain, token_in: str, token_out: str, amount_in, recipient: str | None
     cid = resolve_chain(chain)
     tin, tout, amt = resolve_token(cid, token_in), resolve_token(cid, token_out), _uint(amount_in, "amount_in")
     rcp = _addr(recipient, "recipient") if recipient else None
-    slip = int(slippage_bps)
+    if type(slippage_bps) is not int:
+        raise BPError("bad_request", "slippage_bps must be an integer (basis points), not a string, bool or float")
+    slip = slippage_bps
     if not 0 <= slip <= 5000:
         raise BPError("bad_request", "slippage_bps must be 0-5000")
     mn = _uint(min_out, "min_out") if min_out not in (None, "") else None
     url = rpc_url(cid)
     if int(rpc(url, "eth_chainId", []), 16) != cid:
         raise BPError("rpc_wrong_chain", f"your RPC for {CHAINS[cid]['name']} serves another chain")
-    block = rpc(url, "eth_blockNumber", [])   # preview and dry-run read the same block
+    _n, block = _snapshot(url, "latest")   # preview and dry-run read the same block, pinned by hash (EIP-1898)
     x = read_exact(cid, url, tin, tout, amt, block)
     req, pv, dec = _round(cid, url, tin, tout, amt, mn or 1, rcp, slip, x, block)
     exact_net = x["net"] if x and not x.get("reverted") and x["samePath"] else None
@@ -812,7 +855,7 @@ def _snapshot(url: str, tag: str) -> tuple:
     the block that replaced it after a reorg at the same height, and the height check would still pass."""
     h = rpc(url, "eth_getBlockByNumber", [tag, False])
     num, bh = (h.get("number"), h.get("hash")) if isinstance(h, dict) else (None, None)
-    if not (isinstance(num, str) and num.startswith("0x") and isinstance(bh, str) and len(bh) == 66
+    if not (isinstance(num, str) and re.fullmatch(r"0x[0-9a-fA-F]+", num) and isinstance(bh, str) and len(bh) == 66
             and bh.startswith("0x") and all(c in "0123456789abcdefABCDEF" for c in bh[2:])):
         raise BPError("rpc_error", "your RPC returned no block header to pin the measurement to")
     return int(num, 16), {"blockHash": bh.lower(), "requireCanonical": True}
@@ -1099,12 +1142,12 @@ def _find_api(cid: int, query: str) -> dict:
     if not isinstance(r, dict) or r.get("ok") is not True:
         err = _find_text(r.get("error"), REVERT_TEXT) if isinstance(r, dict) else None
         raise BPError("source_error", "blazephoenix.xyz did not answer the search" + (f": {err}" if err else ""))
-    if r.get("chainId") != cid:
+    if not _same_chain(r.get("chainId"), cid):
         raise BPError("source_mismatch", "the search answered for another chain")
     cands, seen = [], set()
     for c in r.get("candidates") if isinstance(r.get("candidates"), list) else []:
         a = _find_addr(c.get("address") if isinstance(c, dict) else None)
-        if c.get("chainId") != cid:
+        if not _same_chain(c.get("chainId"), cid):
             raise BPError("source_mismatch", "the search proposed a token on another chain")
         if a in seen:
             raise BPError("source_mismatch", "the search proposed the same address twice")
