@@ -28,7 +28,7 @@ MUTANTS = {
     "M17 approval not checked": ("if approval is not None and (", "if False and ("),
     "M18 caution threshold": ("impact >= CAUTION_IMPACT_BPS", "impact > CAUTION_IMPACT_BPS"),
     "M19 prepare not checked": ('raise BPError("prepare_mismatch"', 'pass  # BPError("prepare_mismatch"'),
-    "M20 decode not cross-checked": ('raise BPError("decode_mismatch"', 'pass  # BPError("decode_mismatch"'),
+    "M20 decode not cross-checked": ('raise BPError("decode_mismatch", "the hosted', 'pass  # BPError("decode_mismatch", "the hosted'),
     "M22 BZPX refusal dropped": ('    if s.upper() == "BZPX":\n        raise', '    if False:\n        raise'),
     "M23 BZPX address put back": ('USDC="0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913")),',
                                   'USDC="0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", BZPX="0x' + "00" * 19 + '01")),'),
@@ -132,9 +132,9 @@ MUTANTS = {
     "M106 fee rounded down": ('"net": out - (out * FEE_BPS + 9_999) // 10_000', '"net": out - (out * FEE_BPS) // 10_000'),
     "M107 dry-run sent on any path": ('send = x is not None and (x.get("reverted") or same_path(x["route"], pv["route"]))', 'send = x is not None'),
     "M108 execution gate dropped": ('elif xc["verdict"] in ("danger", "blocked"):', 'elif False:'),
-    "M109 quote ignores the dry-run": ('"amountOut": str(exact_net or pv["netOut"])', '"amountOut": str(pv["netOut"])'),
+    "M109 quote ignores the dry-run": ('"amountOut": str(pv["netOut"] if exact_net is None else exact_net)', '"amountOut": str(pv["netOut"])'),
     "M110 verdict ignores execution": ('max(impact, xv, key=RANK.get)', 'impact'),
-    "M111 tx minimum not raised": ("verify_min = max(mn, exact_net - exact_net * slip // 10_000) if exact_net else mn", "verify_min = mn"),
+    "M111 tx minimum not raised": ("verify_min = max(exact_net - exact_net * slip // 10_000, 1)", "verify_min = mn"),
     # find_token (tests/test_find.py)
     "M119 find omitted warning always": ("    if omitted:\n        warnings.append", "    if True:\n        warnings.append"),
     "M120 find getCode at latest": ('rpc(url, "eth_getCode", [a, at])', 'rpc(url, "eth_getCode", [a, "latest"])'),
@@ -227,6 +227,11 @@ MUTANTS = {
     # the impact is read against the unrounded marginal value (what the docs say), not against the rounded marginalUsdValue
     "M188 USD impact against the rounded marginal value": ("int(Fraction((amt * ref_usd - usd * size) * 10_000, amt * ref_usd))",
                                                           "int(Fraction((mv - usd) * 10_000, mv))"),
+    "M189 route change between the two reads accepted": ('raise BPError("decode_mismatch", "your node', 'pass  # BPError("decode_mismatch", "your node'),
+    # the dry-run minimum goes out as userMinOut only below the preview-based one; an explicit min_out is kept
+    "M190 dry-run minimum re-sent when higher": ("if verify_min < mn:", "if verify_min != mn:"),
+    "M191 dry-run minimum never sent": ("if verify_min < mn:", "if False:"),
+    "M192 explicit min_out replaced by the preview-based one": ('if rcp and mn is None and pv["canExecute"]:', 'if rcp and pv["canExecute"]:'),
 }
 
 # Known survivors: none today, every mutant above is killed. A name listed here would not fail CI.

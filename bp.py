@@ -482,8 +482,9 @@ RANK = {"ok": 0, "caution": 1, "danger": 2, "blocked": 3}
 
 
 def same_path(a, b) -> bool:
-    """Same pools, in the same order and direction: amounts may differ, the path may not."""
-    key = lambda r: [(h[0].lower(), h[1].lower(), [[str(f).lower() for f in leg[:7]] for leg in h[4]]) for h in r[0]]
+    """Same pools, in the same order and direction: amounts (leg fields 7-8) may differ, the path (fields 0-6 and the
+    auxId in 9, which selects a V4 pool) may not."""
+    key = lambda r: [(h[0].lower(), h[1].lower(), [[str(f).lower() for f in (*leg[:7], leg[9])] for leg in h[4]]) for h in r[0]]
     return key(a) == key(b)
 
 
@@ -664,14 +665,26 @@ def quote(chain, token_in: str, token_out: str, amount_in, recipient: str | None
         mn = max(pv["netOut"] - pv["netOut"] * slip // 10_000, 1)   # same rounding as the SDK minOutFor
         req, pv, dec = _round(cid, url, tin, tout, amt, mn, rcp, slip, x, block)
         exact_net = x["net"] if x and not x.get("reverted") and x["samePath"] else None
-        verify_min = max(mn, exact_net - exact_net * slip // 10_000) if exact_net else mn
+        if exact_net is not None:
+            # The signed minimum is the dry-run net less slippage, even when it is below the preview-based
+            # one: the preview call above keeps the preview-based minimum (canExecute), the decode gets this.
+            # Above it, the decode already raises the signed minimum to this (the quote net less slippage);
+            # sent as userMinOut it could exceed the preview net and turn the node's canExecute false.
+            verify_min = max(exact_net - exact_net * slip // 10_000, 1)
+            if verify_min < mn:
+                req, _pv, dec = _round(cid, url, tin, tout, amt, verify_min, rcp, slip, x, block)
+                if _pv["route"] != pv["route"]:
+                    raise BPError("decode_mismatch", "your node's route changed between the two reads: refused")
+        else:
+            verify_min = mn
     xc = execution_check(pv, x, slip)
     impact = phoenix_check(pv, tin, tout)
     xv = xc["verdict"] if xc["established"] else "ok"
     local = impact if impact == "blocked" else max(impact, xv, key=RANK.get)
     out = {
         "chain": CHAINS[cid]["name"], "chainId": cid, "tokenIn": tin, "tokenOut": tout, "amountIn": str(amt),
-        "amountOut": str(exact_net or pv["netOut"]), "amountOutBasis": "exact" if exact_net else "preview",
+        "amountOut": str(pv["netOut"] if exact_net is None else exact_net),
+        "amountOutBasis": "preview" if exact_net is None else "exact",
         "previewNetOut": str(pv["netOut"]), "grossOut": str(pv["grossOut"]), "protocolFee": str(pv["protocolFee"]),
         "ironFloor": str(pv["ironFloor"]), "effectiveMinOut": str(pv["effectiveMinOut"]),
         "impactBps": pv["route"][4], "hops": pv["hops"], "legs": pv["legs"], "canExecute": pv["canExecute"],
