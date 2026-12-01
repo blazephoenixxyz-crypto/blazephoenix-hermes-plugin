@@ -23,6 +23,15 @@ AMT, MIN, RCP = int(REQ["amountIn"]), int(REQ["userMinOut"]), REQ["recipient"].l
 PV = dict(zip(bp.PV_FIELDS, bp.abi_decode(bp.PREVIEW_OUT, bytes.fromhex(FX["result"][2:]), strict=False)[0]))
 
 
+@pytest.fixture(autouse=True)
+def _no_provider_network(monkeypatch):
+    """Offline means offline: a mutant that reaches the third-party providers (TP1) gets a transport
+    that refuses at once instead of a live HTTP request."""
+    def refuse(url, headers, timeout_s):
+        raise OSError("offline test: no provider network")
+    monkeypatch.setattr(bp._tp(), "http_get", refuse)
+
+
 def verify(tx=None, **kw):
     args = dict(token_in=TIN, token_out=TOUT, amount_in=AMT, recipient=RCP, min_out=MIN,
                 deadline=int(REQ["deadline"]), route=PV["route"], approval=FX["approval"], now=NOW)
