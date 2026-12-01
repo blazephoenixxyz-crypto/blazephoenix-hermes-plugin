@@ -926,3 +926,22 @@ def test_quote_signs_the_dry_run_minimum_even_when_below_the_preview_one(monkeyp
     monkeypatch.setattr(bp, "_round", lambda cid, url, tin, tout, amt, mn, *a: (asked.append(mn), (REQ, copy.deepcopy(PV), {"ok": True, "checks": {"verdict": "ok"}}))[1])
     bp.quote("base", TIN, TOUT, str(AMT), recipient=RCP)
     assert asked[-1] == net - net * 50 // 10_000 and asked[-1] < asked[-2]
+
+
+def test_quote_refuses_a_route_that_changed_between_the_two_reads(monkeypatch):  # mutant: M189
+    calls = []
+    net = PV["netOut"] - PV["netOut"] // 100
+    monkeypatch.setattr(bp, "read_exact", lambda *a: {"net": net, "route": PV["route"], "raw": "0x", "samePath": True})
+    monkeypatch.setenv("BLAZEPHOENIX_RPC_BASE", "https://node.invalid")
+    monkeypatch.setattr(bp, "rpc", _node)
+
+    def fake_round(*a):
+        pv = copy.deepcopy(PV)
+        calls.append(1)
+        if len(calls) == 3:                                     # the read at the dry-run minimum
+            pv["route"][0][0][4][0][9] = "0x" + "22" * 32
+        return REQ, pv, {"ok": True, "checks": {"verdict": "ok"}}
+    monkeypatch.setattr(bp, "_round", fake_round)
+    with pytest.raises(bp.BPError) as e:
+        bp.quote("base", TIN, TOUT, str(AMT), recipient=RCP)
+    assert e.value.code == "decode_mismatch" and len(calls) == 3

@@ -28,7 +28,7 @@ MUTANTS = {
     "M17 approval not checked": ("if approval is not None and (", "if False and ("),
     "M18 caution threshold": ("impact >= CAUTION_IMPACT_BPS", "impact > CAUTION_IMPACT_BPS"),
     "M19 prepare not checked": ('raise BPError("prepare_mismatch"', 'pass  # BPError("prepare_mismatch"'),
-    "M20 decode not cross-checked": ('raise BPError("decode_mismatch"', 'pass  # BPError("decode_mismatch"'),
+    "M20 decode not cross-checked": ('raise BPError("decode_mismatch", "the hosted', 'pass  # BPError("decode_mismatch", "the hosted'),
     "M22 BZPX refusal dropped": ('    if s.upper() == "BZPX":\n        raise', '    if False:\n        raise'),
     "M23 BZPX address put back": ('USDC="0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913")),',
                                   'USDC="0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913", BZPX="0x' + "00" * 19 + '01")),'),
@@ -227,6 +227,7 @@ MUTANTS = {
     # the impact is read against the unrounded marginal value (what the docs say), not against the rounded marginalUsdValue
     "M188 USD impact against the rounded marginal value": ("int(Fraction((amt * ref_usd - usd * size) * 10_000, amt * ref_usd))",
                                                           "int(Fraction((mv - usd) * 10_000, mv))"),
+    "M189 route change between the two reads accepted": ('raise BPError("decode_mismatch", "your node', 'pass  # BPError("decode_mismatch", "your node'),
 }
 
 # Known survivors: none today, every mutant above is killed. A name listed here would not fail CI.
