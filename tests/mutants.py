@@ -228,6 +228,10 @@ MUTANTS = {
     "M188 USD impact against the rounded marginal value": ("int(Fraction((amt * ref_usd - usd * size) * 10_000, amt * ref_usd))",
                                                           "int(Fraction((mv - usd) * 10_000, mv))"),
     "M189 route change between the two reads accepted": ('raise BPError("decode_mismatch", "your node', 'pass  # BPError("decode_mismatch", "your node'),
+    # the dry-run minimum goes out as userMinOut only below the preview-based one; an explicit min_out is kept
+    "M190 dry-run minimum re-sent when higher": ("if verify_min < mn:", "if verify_min != mn:"),
+    "M191 dry-run minimum never sent": ("if verify_min < mn:", "if False:"),
+    "M192 explicit min_out replaced by the preview-based one": ('if rcp and mn is None and pv["canExecute"]:', 'if rcp and pv["canExecute"]:'),
 }
 
 # Known survivors: none today, every mutant above is killed. A name listed here would not fail CI.

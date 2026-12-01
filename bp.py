@@ -668,8 +668,10 @@ def quote(chain, token_in: str, token_out: str, amount_in, recipient: str | None
         if exact_net is not None:
             # The signed minimum is the dry-run net less slippage, even when it is below the preview-based
             # one: the preview call above keeps the preview-based minimum (canExecute), the decode gets this.
+            # Above it, the decode already raises the signed minimum to this (the quote net less slippage);
+            # sent as userMinOut it could exceed the preview net and turn the node's canExecute false.
             verify_min = max(exact_net - exact_net * slip // 10_000, 1)
-            if verify_min != mn:
+            if verify_min < mn:
                 req, _pv, dec = _round(cid, url, tin, tout, amt, verify_min, rcp, slip, x, block)
                 if _pv["route"] != pv["route"]:
                     raise BPError("decode_mismatch", "your node's route changed between the two reads: refused")

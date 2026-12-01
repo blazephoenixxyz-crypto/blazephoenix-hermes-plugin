@@ -945,3 +945,94 @@ def test_quote_refuses_a_route_that_changed_between_the_two_reads(monkeypatch): 
     with pytest.raises(bp.BPError) as e:
         bp.quote("base", TIN, TOUT, str(AMT), recipient=RCP)
     assert e.value.code == "decode_mismatch" and len(calls) == 3
+
+
+# ---- the dry-run minimum goes out as userMinOut only when it is below the preview-based one -------
+# A fake Quoter and hosted decode, modelled on the deployed ones: canExecute is netOut > 0 and
+# netOut >= max(userMinOut, ironFloor) (BlazePhoenixQuoter previewPlanWithMinOut); the signed minimum
+# is max(userMinOut, max(dry-run net less slippage, effectiveMinOut)) (site worker/codec.ts decode).
+
+P = PV["netOut"]
+
+
+def _net_for(vmin, s):
+    """The smallest dry-run net whose net less s bps (floored) reaches vmin: plain integers, not bp."""
+    n = vmin * 10_000 // (10_000 - s) - 2
+    while n - n * s // 10_000 < vmin:
+        n += 1
+    return n
+
+
+def _quote_site(monkeypatch, net, slip, min_out=None):
+    """quote() against the fake Quoter and decode: returns the answer, the userMinOut of each read and the
+    minimum each calldata verification required."""
+    asked, verified = [], []
+
+    def fake_round(cid, url, tin, tout, amt, umin, rcp, s, x, block):
+        asked.append(umin)
+        pv = copy.deepcopy(PV)
+        pv["effectiveMinOut"] = max(umin, PV["ironFloor"])
+        pv["canExecute"] = P > 0 and P >= pv["effectiveMinOut"]
+        dec = {"ok": True, "checks": {"verdict": "ok"}, "approval": FX["approval"]}
+        if not pv["canExecute"]:
+            dec["txError"] = {"code": "not_executable", "message": "the Quoter says this route cannot execute now"}
+        else:
+            signed = max(umin, max(net - net * s // 10_000, pv["effectiveMinOut"]))
+            args = [PV["route"], AMT, signed, RCP, int(REQ["deadline"])]
+            dec["tx"] = {**FX["tx"], "data": "0x" + bp.SEL_SWAP + bp._enc(bp.SWAP_IN, args).hex()}
+        return REQ, pv, dec
+    real = bp.verify_swap
+    monkeypatch.setattr(bp, "verify_swap", lambda *a, **k: verified.append(k["min_out"]) or real(*a, **k))
+    monkeypatch.setattr(bp, "read_exact", lambda *a: {"net": net, "route": PV["route"], "raw": "0x", "samePath": True})
+    monkeypatch.setenv("BLAZEPHOENIX_RPC_BASE", "https://node.invalid")
+    monkeypatch.setattr(bp, "rpc", _node)
+    monkeypatch.setattr(bp, "_round", fake_round)
+    monkeypatch.setattr(bp.time, "time", lambda: NOW)
+    out = bp.quote("base", TIN, TOUT, str(AMT), recipient=RCP, min_out=min_out, slippage_bps=slip)
+    return out, asked, verified
+
+
+@pytest.mark.parametrize("slip", [0, 5, 10])
+def test_quote_signs_a_dry_run_above_the_preview_at_low_slippage(monkeypatch, slip):  # mutant: M190, red on d67b471
+    """Seen live on Base (0.001 WETH to USDC): the dry-run paid 21 bps over the preview, and at 5 and 10 bps
+    the dry-run minimum sent as userMinOut exceeded the preview net, so the Quoter said canExecute false and
+    no tx came back. The decode raises the signed minimum itself: two reads, a tx at the dry-run minimum."""
+    net = P * 10_021 // 10_000
+    want = net - net * slip // 10_000
+    assert want > P                                              # the case: above the preview net itself
+    out, asked, verified = _quote_site(monkeypatch, net, slip)
+    assert "txError" not in out and out["unsignedTx"]["chainId"] == 8453
+    assert out["verification"]["userMinOut"] == str(want) and verified == [want]
+    assert asked == [1, P - P * slip // 10_000]
+
+
+@pytest.mark.parametrize("over", [0, 1])
+def test_quote_dry_run_minimum_at_the_preview_net_and_one_wei_over(monkeypatch, over):  # mutant: M190, red on d67b471
+    """Boundary: a dry-run minimum equal to the preview net was still executable when sent (on d67b471 only the
+    extra read is red); one wei over was not (no tx on d67b471)."""
+    net = _net_for(P + over, 10)
+    out, asked, verified = _quote_site(monkeypatch, net, 10)
+    assert "txError" not in out and out["verification"]["userMinOut"] == str(P + over) and verified == [P + over]
+    assert asked == [1, P - P * 10 // 10_000]
+
+
+@pytest.mark.parametrize("slip", [5, 50])
+@pytest.mark.parametrize("below", ["one percent", "one wei"])
+def test_quote_sends_a_dry_run_minimum_below_the_preview_one(monkeypatch, slip, below):  # mutant: M191
+    """Below the preview-based minimum the decode would keep the higher one: the third read sends the dry-run
+    minimum, and that is what the tx signs and the verification requires."""
+    mn = P - P * slip // 10_000
+    net = P - P // 100 if below == "one percent" else _net_for(mn - 1, slip)
+    want = net - net * slip // 10_000
+    assert want < mn
+    out, asked, verified = _quote_site(monkeypatch, net, slip)
+    assert asked == [1, mn, want]
+    assert "txError" not in out and out["verification"]["userMinOut"] == str(want) and verified == [want]
+
+
+@pytest.mark.parametrize("net", [P * 10_021 // 10_000, P - P // 100])
+def test_quote_keeps_an_explicit_min_out_on_every_read(monkeypatch, net):  # mutant: M192
+    """An explicit min_out is the userMinOut of the one read and the minimum the verification requires."""
+    mine = P - 7
+    out, asked, verified = _quote_site(monkeypatch, net, 10, min_out=str(mine))
+    assert asked == [mine] and verified == [mine] and "txError" not in out
