@@ -174,6 +174,16 @@ def test_impact_truncates_toward_zero_both_signs():  # mutant: M179 (Fraction ->
     assert bp.usd_marginal(T, amt, 18, 6, 10**10 + 10**6 + 1, rungs)["impactBps"] == -1  # -1.000001 -> -1, never -2
 
 
+@pytest.mark.parametrize("amt, size, ref_usd, usd, mv, bps", [
+    (3, 2, 1001, 1500, "1501", 9),     # exact marginal 1501.5: 9 bps, where the rounded 1501 would give 6
+    (3, 2, 1001, 1502, "1501", -3),    # exit above the marginal: -3.33 bps -> -3, the rounded 1501 would give -6
+    (4, 2, 1001, 2000, "2002", 9),     # an integer marginal: both readings agree (the test is not red by construction)
+])
+def test_impact_is_read_against_the_unrounded_marginal_value(amt, size, ref_usd, usd, mv, bps):  # mutant: M188
+    out = bp._marginal_at(amt, 18, 6, usd, size, ref_usd)
+    assert (out["marginalUsdValue"], out["impactBps"]) == (mv, bps)
+
+
 # ---- end to end: the same readings served by a node --------------------------------------------------
 
 def plans_of(r):
@@ -235,3 +245,33 @@ def test_a_rung_revert_never_echoes_the_rpc_key(node, monkeypatch, text):  # mut
     reason = out["reference"]["rungs"][0]["vias"][0]["reason"]
     assert reason.startswith("call reverted: Error(") and "[redacted]" in reason
     assert "456789abcdef" not in json.dumps(out).lower()
+
+
+# ---- what the docs say of the block pin and of the impact is what the code does -----------------------
+
+def test_node_ignoring_the_block_hash_is_an_rpc_error_never_a_value(node):  # mutant: M39 (answer block not checked)
+    node(_usd.parity_plans(), honour_pin=False)   # takes the hash, answers at another block
+    with pytest.raises(bp.BPError) as e:
+        bp.usd_value("base", T, str(2 * E18))
+    assert e.value.code == "rpc_error" and "requested block" in str(e.value)   # the first aggregate, no user block either
+
+
+def _docs():
+    spec = importlib.util.spec_from_file_location("bpplugin_usd_docs", ROOT / "__init__.py", submodule_search_locations=[str(ROOT)])
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["bpplugin_usd_docs"] = mod
+    spec.loader.exec_module(mod)
+    return {"llms.txt": (ROOT / "llms.txt").read_text(), "README.md": (ROOT / "README.md").read_text(),
+            "tool description": mod.USD["description"]}
+
+
+def test_docs_do_not_claim_one_call_nor_a_rounded_impact():  # guards the docs: red against the old wording (the code mutants cannot reach the docs)
+    for name, text in _docs().items():
+        text = " ".join(text.split())
+        assert "single Multicall3" not in text and "all in one Multicall3" not in text and "all inside one Multicall3" not in text, name
+        assert "usdValue / marginalUsdValue)" not in text, name
+    for name in ("llms.txt", "README.md"):
+        text = " ".join(_docs()[name].split())
+        assert "or the node does not take `blockHash`" not in text, name
+        assert "`rpc_error`" in text and "rejects `blockHash`" in text, name
+        assert "rounded down; `impactBps` = (1 - usdValue / m) × 10,000, where m is that same value unrounded" in text, name

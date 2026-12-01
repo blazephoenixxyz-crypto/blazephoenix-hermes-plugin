@@ -224,6 +224,9 @@ MUTANTS = {
     "M185 find reads the reference ladder": ("block=n, ladder=False)", "block=n, ladder=True)"),
     "M186 vias not read again without a ladder": ("    if found or sizes:", "    if sizes:"),
     "M187 USD ladder off by default": ("*, ladder=True) -> dict:", "*, ladder=False) -> dict:"),
+    # the impact is read against the unrounded marginal value (what the docs say), not against the rounded marginalUsdValue
+    "M188 USD impact against the rounded marginal value": ("int(Fraction((amt * ref_usd - usd * size) * 10_000, amt * ref_usd))",
+                                                          "int(Fraction((mv - usd) * 10_000, mv))"),
 }
 
 # Known survivors: none today, every mutant above is killed. A name listed here would not fail CI.
