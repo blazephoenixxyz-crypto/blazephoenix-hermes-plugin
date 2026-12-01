@@ -209,7 +209,7 @@ MUTANTS = {
 # The optional third-party signals (thirdparty.py and the bp.py tool around it): each is red in
 # tests/test_thirdparty.py (its header names the test). Each entry: [(file, old, new), ...].
 _TP_GUARD = '    except Exception:  # a provider failure stays inside the signal: status "unavailable"\n'
-_TP_ROUND = "    return int(math.copysign(math.floor(abs(x) + 0.5), x))"
+_TP_ROUND = "    a = abs(x)\n    n = math.floor(a)\n    if a - n >= 0.5:\n        n += 1\n    return -n if x < 0 else n\n"
 FILE_MUTANTS = {
     "TP1 signal merged into the quote object": [("bp.py",
         "        \"measuredOn\": f\"your RPC (BLAZEPHOENIX_RPC_{CHAINS[cid]['key']}), Quoter {CHAINS[cid]['quoter']}\",\n",
@@ -232,8 +232,8 @@ FILE_MUTANTS = {
          "        if status != 200:\n            _MEMO[url] = None\n            return None\n")],
     "TP5 provider grade exposed": [("thirdparty.py", "        thinLiquidity=FLAG_THIN_LIQUIDITY in flags,\n",
         "        thinLiquidity=FLAG_THIN_LIQUIDITY in flags,\n        grade=row.get(\"grade\"),\n")],
-    "TP6 nav gap rounded half-to-even": [("thirdparty.py", _TP_ROUND, "    return int(round(x))")],
-    "TP7 nav gap rounded half-up": [("thirdparty.py", _TP_ROUND, "    return int(math.floor(x + 0.5))")],
+    "TP6 nav gap rounded half-to-even": [("thirdparty.py", _TP_ROUND, "    return int(round(x))\n")],
+    "TP7 nav gap rounded half-up": [("thirdparty.py", _TP_ROUND, "    return int(math.floor(x + 0.5))\n")],
     "TP8 redirect followed": [("thirdparty.py",
         "    def redirect_request(self, req, fp, code, msg, headers, newurl):\n        return None\n",
         "    def redirect_request(self, req, fp, code, msg, headers, newurl):\n"
@@ -242,8 +242,8 @@ FILE_MUTANTS = {
         "    if not isinstance(listed, bool):\n        return out\n",
         "    if listed is None:\n        return out\n")],
     "TP10 User-Agent header dropped": [("thirdparty.py",
-        '            box["value"] = fetch(url, {"User-Agent": USER_AGENT}, timeout_s)\n',
-        '            box["value"] = fetch(url, {}, timeout_s)\n')],
+        '                box["value"] = fetch(url, {"User-Agent": USER_AGENT}, timeout_s)\n',
+        '                box["value"] = fetch(url, {}, timeout_s)\n')],
     "TP11 http_get drops the caller's headers": [("thirdparty.py",
         '    req = urllib.request.Request(url, headers=dict(headers), method="GET")\n',
         '    req = urllib.request.Request(url, headers={}, method="GET")\n')],
@@ -258,6 +258,29 @@ FILE_MUTANTS = {
         '"generated": "2026-11-30"', '"generated": "2026-11-31"')],
     "TP16 nav gap as (p / nav - 1) * 1e4": [("thirdparty.py",
         "        x = (p - nav) * 1e4 / nav\n", "        x = (p / nav - 1) * 1e4\n")],
+    "TP17 nav gap adds 0.5 before the boundary test": [("thirdparty.py", _TP_ROUND,
+        "    return int(math.copysign(math.floor(abs(x) + 0.5), x))\n")],
+    "TP18 body shorter than its Content-Length accepted": [("thirdparty.py",
+        "    if expected is not None and len(body) < expected:\n", "    if False:\n")],
+    "TP19 body without a Content-Length rejected": [("thirdparty.py",
+        "    if expected is not None and len(body) < expected:\n", "    if expected is None or len(body) < expected:\n")],
+    "TP20 transfer deadline dropped": [("thirdparty.py",
+        "                if time.monotonic() > deadline:", "                if False:")],
+    "TP21 in-flight cap dropped": [("thirdparty.py",
+        "    if not slots.acquire(blocking=False):\n", "    if not (slots.acquire(blocking=False) or True):\n")],
+    "TP22 slot freed when the caller stops waiting": [
+        ("thirdparty.py", "        finally:\n            slots.release()   # the worker exits: its slot is free again\n",
+         "        finally:\n            pass\n"),
+        ("thirdparty.py", "    t.join(timeout_s)\n", "    t.join(timeout_s)\n    slots.release()\n")],
+    "TP23 slot never freed": [("thirdparty.py",
+        "        finally:\n            slots.release()   # the worker exits: its slot is free again\n",
+        "        finally:\n            pass\n")],
+    "TP24 one slot pool for both providers": [("thirdparty.py",
+        "    slots = _SLOTS.get(urllib.parse.urlsplit(url).hostname, _OTHER_SLOTS)\n", "    slots = _OTHER_SLOTS\n")],
+    "TP25 listed symbol taken without a type check": [("thirdparty.py",
+        '        symbol=_str(body.get("symbol")),\n', '        symbol=body.get("symbol"),\n')],
+    "TP26 impostor kinds iterated without a list check": [("thirdparty.py",
+        "        strong = isinstance(kinds, list) and any(", "        strong = any(")],
 }
 
 # Known survivors: none today, every mutant above is killed. A name listed here would not fail CI.

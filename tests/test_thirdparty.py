@@ -22,6 +22,16 @@ Mutants (tests/mutants.py, FILE_MUTANTS), each red here:
   TP14 identity check skips the chain                 -> golden issuer_not_listed_other_chain_is_unavailable
   TP15 one byte of the fixture changed                -> test_golden_fixture_is_the_shared_copy (sha256 pin, same in SDK and MCP)
   TP16 nav gap as (p / nav - 1) * 1e4                 -> test_nav_gap_exact_half_bp_ties
+  TP17 nav gap adds 0.5 before the boundary test      -> test_round_tests_the_fraction_before_adding
+  TP18 body shorter than its Content-Length accepted  -> test_http_get_rejects_a_body_shorter_than_its_content_length
+  TP19 body without a Content-Length rejected         -> test_http_get_rejects_a_body_shorter_than_its_content_length
+  TP20 transfer deadline dropped                      -> test_http_get_stops_a_dripping_body_at_the_deadline
+  TP21 in-flight cap dropped                          -> test_in_flight_fetches_are_capped_per_provider
+  TP22 slot freed when the caller stops waiting       -> test_in_flight_fetches_are_capped_per_provider
+  TP23 slot never freed                               -> golden cases, test_fuzz_hostile_shapes_never_raise
+  TP24 one slot pool for both providers               -> test_in_flight_fetches_are_capped_per_provider
+  TP25 listed symbol taken without a type check       -> test_fuzz_hostile_shapes_never_raise
+  TP26 impostor kinds iterated without a list check   -> test_fuzz_hostile_shapes_never_raise
 """
 import copy
 import hashlib
@@ -73,6 +83,21 @@ def release():
     ev = threading.Event()
     yield ev
     ev.set()
+    _drain()
+
+
+def _drain():
+    """Wait for every third-party worker to exit, so the next test starts with every slot free."""
+    for t in threading.enumerate():
+        if t.name == "bp-thirdparty":
+            t.join(5)
+
+
+@pytest.fixture
+def loopback(monkeypatch):
+    """The loopback server is reached directly even when the developer has http_proxy set.
+    urllib reads no_proxy per request, so the production tp._OPENER is still the one tested."""
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
 
 
 class Provider:
@@ -301,6 +326,23 @@ def test_round_half_away_from_zero():
     assert tp.nav_gap_bps(0.000049999999999994466, ok) == -10000
 
 
+def test_round_tests_the_fraction_before_adding():
+    """floor(|x|) then +1 if the fraction is >= 0.5: adding 0.5 first rounds the float itself."""
+    assert 0.49999999999999994 + 0.5 == 1.0                           # the trap, measured
+    big = 2 ** 52 + 1
+    assert float(big) + 0.5 == big + 1                                 # the trap at 2^52 + 1
+    cases = {0.49999999999999994: 0, -0.49999999999999994: 0, float(big): big, -float(big): -big,
+             4503599627370495.5: 4503599627370496, -4503599627370495.5: -4503599627370496,
+             0.5000000000000001: 1, 1e300: int(1e300), -0.0: 0}
+    assert {x: tp._round_half_away(x) for x in cases} == cases
+    assert all(type(tp._round_half_away(x)) is int for x in cases)
+    # CodeRabbit's pair: the gap is 0.49999999999999994 bp, JS Math.round gives 0.
+    p, nav = 60003.00000000001, 60000.00000000001
+    assert (p - nav) * 1e4 / nav == 0.49999999999999994
+    ok = {"status": "ok", "basisUnverified": False, "navUsd": nav}
+    assert tp.nav_gap_bps(p, ok) == 0
+
+
 def test_nav_gap_bps():
     ok = tp.stockguard_nav(8453, AAPL, fetch=Provider(serve()))
     nav = ok["navUsd"]
@@ -404,7 +446,8 @@ def test_checked_at_matches_js_to_iso_string():
 def test_fuzz_hostile_shapes_never_raise():
     rng = random.Random(1130)
     atoms = [None, True, False, 0, -1, 1.5, 10 ** 400, math.nan, math.inf, "", "OK", "x" * 300, [], {},
-             AAPL, AAPL.lower(), "NAV_STALE_OVER_26H", "registry_symbol", ["NAV_BASIS_UNVERIFIED"], [None, 3]]
+             AAPL, AAPL.lower(), "NAV_STALE_OVER_26H", "registry_symbol", ["NAV_BASIS_UNVERIFIED"], [None, 3],
+             ["registry_symbol", 7]]
 
     def shape(keys, depth=0):
         d = {}
@@ -415,12 +458,24 @@ def test_fuzz_hostile_shapes_never_raise():
     row_keys = ["address", "symbol", "navUsd", "dexUsd", "premiumBps", "status", "flags", "navUpdatedAt", "grade"]
     pos_keys = ["listed", "issuer", "symbol", "name", "passport", "checked_at", "impostor", "kinds",
                 "imitates_symbol", "listed_address"]
+    reached = {}
     for _ in range(400):
         rows = [dict(shape(row_keys), address=rng.choice([AAPL, AAPL.lower(), 7, None])) for _ in range(rng.randint(0, 3))]
         board = dict(shape(["stale", "marketClosed", "generatedAt", "disclaimer"]), rows=rng.choice([rows, {}, "x", None]))
         pos = shape(pos_keys)
         if rng.random() < 0.5:
             pos["impostor"] = shape(pos_keys)
+        if rng.random() < 0.6:   # the asked token: the hostile fields are read, for both verdicts
+            pos.update(chain="base", address=rng.choice([AAPL, AAPL.lower(), AAPL.upper().replace("0X", "0x")]),
+                       listed=rng.choice([True, False]))
+            if rng.random() < 0.3:   # a strong imitation claim, the rest of it hostile
+                pos["impostor"] = dict(shape(pos_keys), kinds=rng.choice([["registry_symbol"], [None, "registry_name"]]),
+                                       imitates_symbol=rng.choice(["AAPLc", "x" * 300]))
+        else:                    # another token, chain or shape: rejected before any field is read
+            pos.update(chain=rng.choice(["base", "robinhood", None, 8453]),
+                       address=rng.choice([FAKE, AAPL[:-1], None, 7, AAPL]), listed=rng.choice([True, False, 1]))
+            if pos["chain"] == "base" and pos["address"] == AAPL:
+                pos["address"] = FAKE
         nav = tp.stockguard_nav(8453, AAPL, fetch=Provider(serve(sg=board)))
         iss = tp.proof_of_stock_issuer(8453, AAPL, fetch=Provider(serve(pos=pos)))
         assert nav["status"] in NAV_STATES and iss["status"] in ISSUER_STATES
@@ -432,11 +487,14 @@ def test_fuzz_hostile_shapes_never_raise():
         assert not (_keys(nav) | _keys(iss)) & set(COMMON["forbiddenOutputKeys"])
         json.dumps(nav, allow_nan=False)
         json.dumps(iss, allow_nan=False)
+        reached[iss["status"]] = reached.get(iss["status"], 0) + 1
+    # Every verdict branch was reached with hostile fields, and so was the identity rejection.
+    assert {"listed", "not_listed", "impostor", "unavailable"} <= set(reached), reached
 
 
 # ---- the default transport against a local server -------------------------------------------------
 
-def test_http_get_against_a_local_server():
+def test_http_get_against_a_local_server(loopback):
     seen = []
 
     class H(http.server.BaseHTTPRequestHandler):
@@ -474,6 +532,83 @@ def test_http_get_against_a_local_server():
     ua = [{k.lower(): v for k, v in h.items()}["user-agent"] for _, h in seen]
     assert ua[4:] == ["BlazePhoenix/1.1.0 (hermes)"] * 2                  # what the signals send
     assert all(a.startswith("Python-urllib/") for a in ua[:4])           # http_get({}) adds nothing
+
+
+def _server(routes):
+    """Loopback HTTP/1.0 server: routes[path] -> (code, headers, chunks, pause_s); closes after each answer."""
+    class H(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            code, headers, chunks, pause = routes[self.path]
+            self.send_response(code)
+            for k, v in headers.items():
+                self.send_header(k, v)
+            self.end_headers()
+            try:
+                for c in chunks:
+                    self.wfile.write(c)
+                    self.wfile.flush()
+                    time.sleep(pause)
+            except OSError:   # the client hung up (the deadline test)
+                pass
+
+        def log_message(self, *a):
+            pass
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+    srv.daemon_threads = True
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, f"http://127.0.0.1:{srv.server_port}"
+
+
+def test_http_get_rejects_a_body_shorter_than_its_content_length(loopback):
+    body = b'{"a":1}'
+    srv, base = _server({"/short": (200, {"Content-Length": str(len(body) + 13)}, [body], 0),
+                         "/exact": (200, {"Content-Length": str(len(body))}, [body], 0),
+                         "/nolen": (200, {}, [body[:3], body[3:]], 0.01)})
+    try:
+        with pytest.raises(ValueError):
+            tp.http_get(base + "/short", {}, 2)
+        assert tp._fetch_json(tp.http_get, base + "/short", 2000) is None       # never a verdict from it
+        assert tp.http_get(base + "/exact", {}, 2) == (200, body)
+        assert tp.http_get(base + "/nolen", {}, 2) == (200, body)             # no length: read to EOF
+        assert tp._fetch_json(tp.http_get, base + "/nolen", 2000) == {"a": 1}
+    finally:
+        srv.shutdown()
+        srv.server_close()
+        _drain()
+
+
+def test_http_get_stops_a_dripping_body_at_the_deadline(loopback):
+    """Each byte arrives well within the socket timeout, the whole body would take 3 s: the
+    transfer stops at timeout_s, so the worker does not outlive the caller's wait."""
+    srv, base = _server({"/drip": (200, {"Content-Length": "60"}, [b" "] * 60, 0.05)})
+    try:
+        t0 = time.monotonic()
+        with pytest.raises(TimeoutError):
+            tp.http_get(base + "/drip", {}, 0.4)
+        assert time.monotonic() - t0 < 1.5
+    finally:
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_in_flight_fetches_are_capped_per_provider(release):
+    """MAX_IN_FLIGHT workers per provider; a busy provider is "unavailable" at once without
+    fetching, the other provider still answers, and a slot frees when its worker exits."""
+    assert tp.MAX_IN_FLIGHT == 2
+    hung = Provider({"throws": "timeout"}, release)
+    for _ in range(2):   # the caller stops waiting after 50 ms; both workers stay in the fetch
+        assert tp.stockguard_nav(8453, AAPL, fetch=hung, timeout_ms=50)["status"] == "unavailable"
+    assert len(hung.calls) == 2
+    fresh = Provider(serve())
+    t0 = time.monotonic()
+    assert tp.stockguard_nav(8453, AAPL, fetch=fresh)["status"] == "unavailable"
+    assert fresh.calls == [] and time.monotonic() - t0 < 0.5           # no slot: no fetch, no wait
+    assert tp.proof_of_stock_issuer(8453, AAPL, fetch=fresh)["status"] == "listed"   # other provider
+    assert len(fresh.calls) == 1
+    release.set()
+    _drain()   # the workers exit: their slots are free again
+    assert tp.stockguard_nav(8453, AAPL, fetch=fresh)["status"] == "ok"
+    assert len(fresh.calls) == 2
 
 
 def test_user_agent_matches_the_plugin_version():

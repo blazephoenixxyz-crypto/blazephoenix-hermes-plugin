@@ -12,8 +12,9 @@ Two read-only lookups, both optional and both outside the swap path:
 
 These signals never change a quote, a Phoenix Check verdict or any calldata.
 Every provider failure (HTTP error, 429, 503, timeout, network, bad JSON,
-redirect, oversized body) becomes the signal's own status "unavailable"; no
-function here raises to its caller. Nothing is cached.
+redirect, oversized or short body, provider still busy with MAX_IN_FLIGHT
+earlier requests) becomes the signal's own status "unavailable"; no function
+here raises to its caller. Nothing is cached.
 
 What leaves the machine: StockGuard gets a GET of its whole board (nothing
 about the user); Proof of Stock gets only the chain name and the token address
@@ -27,7 +28,9 @@ import json
 import math
 import re
 import threading
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 LABEL = "Third-party data source"
@@ -39,6 +42,14 @@ POS_VERIFY = "https://proofofstock.com/verify"
 USER_AGENT = "BlazePhoenix/1.1.0 (hermes)"  # version kept equal to plugin.yaml by the tests
 DEFAULT_TIMEOUT_MS = 4000
 MAX_BODY = 2_000_000
+MAX_IN_FLIGHT = 2  # per provider: fetches whose worker thread has not exited yet
+
+# One pool of slots per provider host, so a provider that keeps its workers busy never takes
+# the other provider's slots. A slot is freed when its worker exits, not when the caller stops
+# waiting. Any other host (a test's loopback server) shares the last pool.
+_SLOTS = {"stockguard.dev": threading.BoundedSemaphore(MAX_IN_FLIGHT),
+          "proofofstock.com": threading.BoundedSemaphore(MAX_IN_FLIGHT)}
+_OTHER_SLOTS = threading.BoundedSemaphore(MAX_IN_FLIGHT)
 
 _ADDR = re.compile(r"0x[0-9a-fA-F]{40}")
 SG_CHAINS = frozenset({8453})
@@ -67,32 +78,62 @@ _OPENER = urllib.request.build_opener(_NoRedirect)
 
 
 def http_get(url, headers, timeout_s):
-    """Default fetch: (url, headers, timeout_s) -> (status, body bytes)."""
+    """Default fetch: (url, headers, timeout_s) -> (status, body bytes).
+
+    timeout_s bounds each socket wait and, between reads, the whole transfer: a body that
+    drips stops at the deadline. A body shorter than its Content-Length is an error; a body
+    with no Content-Length is read to the end of the stream. Both stop at MAX_BODY.
+    """
     req = urllib.request.Request(url, headers=dict(headers), method="GET")
+    deadline = time.monotonic() + timeout_s
     try:
         with _OPENER.open(req, timeout=timeout_s) as resp:
             status = resp.status
-            body = resp.read(MAX_BODY + 1)
+            expected = resp.length   # Content-Length, or None when absent, invalid or chunked
+            buf = bytearray()
+            while len(buf) <= MAX_BODY:
+                if time.monotonic() > deadline:   # past the total deadline: stop, `with` closes the socket
+                    raise TimeoutError("third-party transfer over the deadline")
+                part = resp.read1(MAX_BODY + 1 - len(buf))
+                if not part:
+                    break
+                buf += part
     except urllib.error.HTTPError as e:
         return e.code, b""
+    body = bytes(buf)
     if len(body) > MAX_BODY:
         raise ValueError("third-party body over the size cap")
+    if expected is not None and len(body) < expected:
+        raise ValueError("third-party body shorter than its Content-Length")
     return status, body
 
 
 def _within(fetch, url, timeout_ms):
-    """Run fetch on a daemon thread; give up after timeout_ms."""
+    """Run fetch on a daemon thread; give up after timeout_ms.
+
+    At most MAX_IN_FLIGHT workers per provider: with none free, fail at once (no wait).
+    """
     box = {}
     timeout_s = timeout_ms / 1000.0
+    slots = _SLOTS.get(urllib.parse.urlsplit(url).hostname, _OTHER_SLOTS)
+    if not slots.acquire(blocking=False):
+        raise TimeoutError("third-party provider still busy with earlier requests")
 
     def run():
         try:
-            box["value"] = fetch(url, {"User-Agent": USER_AGENT}, timeout_s)
-        except BaseException as e:  # handed back to the caller's thread below
-            box["error"] = e
+            try:
+                box["value"] = fetch(url, {"User-Agent": USER_AGENT}, timeout_s)
+            except BaseException as e:  # handed back to the caller's thread below
+                box["error"] = e
+        finally:
+            slots.release()   # the worker exits: its slot is free again
 
     t = threading.Thread(target=run, name="bp-thirdparty", daemon=True)
-    t.start()
+    try:
+        t.start()
+    except BaseException:
+        slots.release()   # no worker started: nothing holds the slot
+        raise
     t.join(timeout_s)
     if t.is_alive():
         raise TimeoutError("third-party fetch timed out")
@@ -240,8 +281,16 @@ def stockguard_nav(chain_id, address, *, fetch=None, timeout_ms=None):
 
 
 def _round_half_away(x):
-    """Round half away from zero, as JS Math.sign(x) * Math.round(Math.abs(x))."""
-    return int(math.copysign(math.floor(abs(x) + 0.5), x))
+    """Round half away from zero, as JS Math.sign(x) * Math.round(Math.abs(x)).
+
+    Floor of the magnitude, plus 1 when the fraction is at least 0.5 (a - n is exact), then the
+    sign. Adding 0.5 first would round 0.49999999999999994 up to 1, and 2**52 + 1 up to 2**52 + 2.
+    """
+    a = abs(x)
+    n = math.floor(a)
+    if a - n >= 0.5:
+        n += 1
+    return -n if x < 0 else n
 
 
 def nav_gap_bps(price_usd_per_token, nav_signal):
