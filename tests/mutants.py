@@ -138,7 +138,7 @@ MUTANTS = {
     # find_token (tests/test_find.py)
     "M119 find omitted warning always": ("    if omitted:\n        warnings.append", "    if True:\n        warnings.append"),
     "M120 find getCode at latest": ('rpc(url, "eth_getCode", [a, at])', 'rpc(url, "eth_getCode", [a, "latest"])'),
-    "M121 find rungs at latest": ("usd_value(cid, tok, str(amt), block=n)", "usd_value(cid, tok, str(amt))"),
+    "M121 find rungs at latest": ("str(amt), block=n, ladder=False)", "str(amt), ladder=False)"),
     "M122 find metadata at latest": ("for s in (SEL_SYMBOL, SEL_NAME, SEL_DECIMALS)], at)",
                                      'for s in (SEL_SYMBOL, SEL_NAME, SEL_DECIMALS)], "latest")'),
     "M123 find smallest rung kept": ("int(got) > int(best[0])", "int(got) < int(best[0])"),
@@ -207,6 +207,10 @@ MUTANTS = {
     "M169 USD rung leg token not checked": (' or v["legs"][0]["tokenIn"].lower() != tok:', ":"),
     "M170 USD rung without its WETH via": ("if len(base) == 2:", "if False:"),
     "M171 USD rung revert text not scrubbed": ("for v in vias + [v for _, rv in rungs for v in rv]:", "for v in vias:"),
+    # find_token's depth is the usdValue of each rung: usd_value's reference ladder is not read for it
+    "M185 find reads the reference ladder": ("block=n, ladder=False)", "block=n, ladder=True)"),
+    "M186 vias not read again without a ladder": ("    if found or sizes:", "    if sizes:"),
+    "M187 USD ladder off by default": ("*, ladder=True) -> dict:", "*, ladder=False) -> dict:"),
 }
 
 # Known survivors: these two also survive on main. Kept here so CI fails only on a NEW survivor.

@@ -947,7 +947,7 @@ def _block_of(r, pin) -> int:
     return n
 
 
-def _measure(cid: int, tok: str, dol: str, weth: str, amt: int, n: int, at: dict, call):
+def _measure(cid: int, tok: str, dol: str, weth: str, amt: int, n: int, at: dict, call, ladder=True):
     """Every aggregate of one measurement at the block hash `at` (number n). The dollar token: its decimals;
     else (token decimals, dollar decimals, vias). Raises _SnapshotGone when the node stops serving that hash."""
     if tok == dol:   # the dollar token itself: 1 USD per unit; block and decimals still read on-chain
@@ -968,7 +968,7 @@ def _measure(cid: int, tok: str, dol: str, weth: str, amt: int, n: int, at: dict
     dt, dd = _uint_result(res[1], ["uint8"]), _uint_result(res[2], ["uint8"])
     vias, direct = _vias_from(res[3:], specs)
     found = _route_tokens(direct, {tok, dol, weth})[:MAX_VIAS - len(specs)] if direct else []
-    sizes = usd_reference_sizes(dt, amt) if dt is not None else []
+    sizes = usd_reference_sizes(dt, amt) if dt is not None and ladder else []   # find_token's depth: no ladder
     rungs = []
     if found or sizes:   # every via again, and the reference ladder, in ONE eth_call pinned at the same block HASH
         specs += [([tok, x, dol], [(tok, x, amt), (x, dol, ref)]) for x, ref in found]
@@ -987,7 +987,7 @@ def _measure(cid: int, tok: str, dol: str, weth: str, amt: int, n: int, at: dict
     return dt, dd, vias, rungs
 
 
-def usd_value(chain, token: str, amount_in, block=None) -> dict:
+def usd_value(chain, token: str, amount_in, block=None, *, ladder=True) -> dict:
     cid = resolve_chain(chain)
     weth = CHAINS[cid]["tokens"]["WETH"].lower()
     tok = weth if str(token).strip().upper() == "ETH" else resolve_token(cid, token)
@@ -1016,7 +1016,7 @@ def usd_value(chain, token: str, amount_in, block=None) -> dict:
         if pin is not None and n != pin:
             raise BPError("rpc_error", "your RPC did not answer at the requested block")
         try:
-            got = _measure(cid, tok, dol, weth, amt, n, at, call)
+            got = _measure(cid, tok, dol, weth, amt, n, at, call, ladder)
         except _SnapshotGone:
             continue    # restart discovery on a new snapshot; never reuse candidates from the lost one
         break
@@ -1146,7 +1146,7 @@ def _find_depth(cid: int, tok: str, d, n: int) -> dict:
     for k in FIND_RUNGS:
         amt = 10**d * k
         try:
-            v = usd_value(cid, tok, str(amt), block=n)
+            v = usd_value(cid, tok, str(amt), block=n, ladder=False)   # a depth is the usdValue: no marginal read
             got, usd, why = v["usdValue"], v["usd"], None if v["usdValue"] is not None else "no via measured at this block"
         except BPError as e:
             got, usd, why = None, NOT_MEASURED, str(e)
