@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import base64
 import json
+from fractions import Fraction
 import re
 import time
 import unicodedata
@@ -692,6 +693,89 @@ NOT_MEASURED = "not measured"
 USD_BASIS = ("Each via is the netOut the Quoter reports for A in one block: after the 0.28% fee, including price impact; "
              "an X -> dollar leg is priced at refX and scaled linearly. The value is the minimum over measured vias; "
              "the dollar token counts as 1 USD.")   # worker/usd.ts USD_BASIS, verbatim
+USD_PROBE_DIVISOR = 10_000  # the marginal price ladder, the SDK's numbers (usd.ts): the probe is 1/10_000 of a whole token,
+USD_LADDER_STEP = 1_000     # each rung multiplies it by STEP, and a rung that reads at least STEP dollar base units is final
+USD_LADDER_RUNGS = 4        # (its rounding is then at most 1/STEP of the value, the factor one rung adds)
+
+
+def usd_reference_sizes(dt, amt: int) -> list:
+    """SDK usdReferenceSizes: 10**dt * STEP**r // PROBE_DIVISOR for r < RUNGS (multiplied before dividing), each
+    capped at amt, so the reference is never larger than the amount; a size that rounds to 0 is skipped and a
+    duplicate after the cap ends the ladder."""
+    if not isinstance(dt, int) or not 0 <= dt <= 255:
+        return []
+    out = []
+    for r in range(USD_LADDER_RUNGS):
+        raw = 10**dt * USD_LADDER_STEP**r // USD_PROBE_DIVISOR
+        if raw <= 0:
+            continue
+        size = min(raw, amt)
+        if out and out[-1] == size:
+            break
+        out.append(size)
+        if size == amt:
+            break
+    return out
+
+
+def _reference(tok: str, amt: int, dt, rungs: list) -> dict:
+    """SDK referenceOf: each rung is the minimum over its measured vias; the chosen rung is the first that read at
+    least USD_LADDER_STEP, else the highest that measured. Readings at other sizes give no marginal price."""
+    rows = []
+    for size, vias in rungs:
+        got = [int(v["usd"]) for v in vias if v["status"] == "measured"]
+        rows.append({"amountIn": str(size), "usdValue": str(min(got)) if got else None, "vias": vias})
+
+    def no(why):
+        return {"rungs": rows, "chosen": None, "final": False, "reason": why}
+    if dt is None:
+        return no("the token's decimals() failed: no reference size")
+    want = usd_reference_sizes(dt, amt)
+    if not want:
+        return no("no reference size for these decimals")
+    if [s for s, _ in rungs] != want:
+        return no("the reference readings are not the reference sizes for these decimals")
+    for size, vias in rungs:   # every leg read at the rung size must be at the rung size, from the token
+        for v in vias:
+            if not v["legs"] or v["legs"][0]["amountIn"] != str(size) or v["legs"][0]["tokenIn"].lower() != tok:
+                return no("a reference via is not read at its rung size")
+    fin = next((i for i, g in enumerate(rows) if g["usdValue"] is not None and int(g["usdValue"]) >= USD_LADDER_STEP), None)
+    if fin is not None:
+        return {"rungs": rows, "chosen": fin, "final": True}
+    for i in range(len(rows) - 1, -1, -1):
+        if rows[i]["usdValue"] is not None:
+            return {"rungs": rows, "chosen": i, "final": False}
+    return no("no reference rung measured")
+
+
+def _marginal_at(amt: int, dt: int, dd, usd, size: int, ref_usd: int) -> dict:
+    """amt at the price of `ref_usd` dollar base units for `size` token base units; impact = 1 - usd / that, exact."""
+    out = {}
+    if dd is not None:
+        e18 = ref_usd * 10 ** (dt + 18) // (size * 10 ** dd)
+        if e18:
+            out["marginalUnitPrice"] = format_units(e18, 18)
+    mv = amt * ref_usd // size
+    if mv:
+        out["marginalUsdValue"] = str(mv)
+        if dd is not None:
+            out["marginalUsd"] = format_units(mv, dd)
+    if usd is not None:   # truncated toward zero, as the SDK's bigint division; never // (floor) nor float /
+        out["impactBps"] = int(Fraction((amt * ref_usd - usd * size) * 10_000, amt * ref_usd))
+    return out
+
+
+def usd_marginal(tok: str, amt: int, dt, dd, usd, rungs: list) -> dict:
+    """The marginal price of the token, read from the reference ladder `rungs` [(size, vias)], and what it says of amt.
+    Pure (no RPC): the same readings give the same fields as the SDK's usdFromVias (tests/fixtures parity vector)."""
+    reference = _reference(tok, amt, dt, rungs)
+    out = {"marginalUnitPrice": NOT_MEASURED, "marginalUsdValue": None, "marginalUsd": NOT_MEASURED,
+           "impactBps": None, "reference": reference}
+    if reference["chosen"] is None:
+        return out
+    g = reference["rungs"][reference["chosen"]]
+    size, ref_usd = int(g["amountIn"]), int(g["usdValue"])
+    return {**out, **_marginal_at(amt, dt, dd, usd, size, ref_usd)}
 
 
 def dollar_token(cid: int) -> tuple:
@@ -873,6 +957,7 @@ def _measure(cid: int, tok: str, dol: str, weth: str, amt: int, n: int, at: dict
     specs = [([tok, dol], [(tok, dol, amt)])]
     if tok != weth:
         specs.append(([tok, weth, dol], [(tok, weth, amt), (weth, dol, 10**18)]))
+    base = list(specs)   # what a reference rung reads at its size: direct, and via WETH reusing the 1 WETH leg
 
     def calls(sp):
         return [_plan_call(cid, a, b, x) for _, legs in sp for a, b, x in legs]
@@ -883,13 +968,23 @@ def _measure(cid: int, tok: str, dol: str, weth: str, amt: int, n: int, at: dict
     dt, dd = _uint_result(res[1], ["uint8"]), _uint_result(res[2], ["uint8"])
     vias, direct = _vias_from(res[3:], specs)
     found = _route_tokens(direct, {tok, dol, weth})[:MAX_VIAS - len(specs)] if direct else []
-    if found:   # every via again in ONE eth_call pinned at the same block HASH
+    sizes = usd_reference_sizes(dt, amt) if dt is not None else []
+    rungs = []
+    if found or sizes:   # every via again, and the reference ladder, in ONE eth_call pinned at the same block HASH
         specs += [([tok, x, dol], [(tok, x, amt), (x, dol, ref)]) for x, ref in found]
-        res2 = call([_block_call(cid), *calls(specs)], at)
+        lad = [(a, b, s) for s in sizes for _, legs in base for a, b, _ in legs[:1]]
+        res2 = call([_block_call(cid), *calls(specs), *[_plan_call(cid, a, b, s) for a, b, s in lad]], at)
         if _uint_result(res2[0], ["uint256"]) != n:
             raise BPError("rpc_error", "your RPC did not honour the block pin of the second request")
         vias, _ = _vias_from(res2[1:], specs)
-    return dt, dd, vias
+        rr = res2[1 + len(calls(specs)):]
+        for j, s in enumerate(sizes):
+            sp = [(path, [(legs[0][0], legs[0][1], s), *legs[1:]]) for path, legs in base]
+            got = [rr[j * len(base)]]
+            if len(base) == 2:   # token -> WETH at the rung size; WETH -> dollar is the main read's (same block)
+                got += [rr[j * len(base) + 1], res2[3]]
+            rungs.append((s, _vias_from(got, sp)[0]))
+    return dt, dd, vias, rungs
 
 
 def usd_value(chain, token: str, amount_in, block=None) -> dict:
@@ -904,7 +999,8 @@ def usd_value(chain, token: str, amount_in, block=None) -> dict:
     out = {"chainId": cid, "version": 1, "label": f"USD (via {sym})", "dollarToken": dol,
            "dollarDecimals": None, "token": tok, "amountIn": str(amt), "tokenDecimals": None,
            "blockNumber": None, "usdValue": None, "usd": NOT_MEASURED, "unitPrice": NOT_MEASURED,
-           "vias": [], "spread": None, "rpc": {"requests": 0}, "basis": USD_BASIS}
+           "marginalUnitPrice": NOT_MEASURED, "marginalUsdValue": None, "marginalUsd": NOT_MEASURED, "impactBps": None,
+           "reference": None, "vias": [], "spread": None, "rpc": {"requests": 0}, "basis": USD_BASIS}
     url = rpc_url(cid)
     if int(rpc(url, "eth_chainId", []), 16) != cid:
         raise BPError("rpc_wrong_chain", f"your RPC for {CHAINS[cid]['name']} serves another chain")
@@ -933,22 +1029,24 @@ def usd_value(chain, token: str, amount_in, block=None) -> dict:
                    vias=[{"path": [dol], "status": "identity", "usd": str(amt), "legs": []}])
         if dd is not None:
             out.update(usd=format_units(amt, dd), unitPrice=format_units(amt * 10 ** (dd + 18) // (amt * 10 ** dd), 18))
+        out.update(_marginal_at(amt, dd, dd, amt, amt, amt))   # identity: 1 USD per unit, no impact, no ladder read
         return out
-    dt, dd, vias = got
-    for v in vias:   # a revert text is bytes from your node: the same question as rpc() asks of its error text,
+    dt, dd, vias, rungs = got
+    for v in vias + [v for _, rv in rungs for v in rv]:   # a revert text is bytes from your node: the same question as rpc() asks of its error text,
         # on the whole text: a cut first can leave the key less its last characters, which no piece matches
         if "reason" in v:
             clean = _scrub(v["reason"], url)
             v["reason"] = _capped(clean) if clean is not None else "call reverted (text withheld: it could carry your RPC key)"
     measured = [int(v["usd"]) for v in vias if v["status"] == "measured"]
     out.update(blockNumber=str(n), tokenDecimals=dt, dollarDecimals=dd, vias=vias, rpc={"requests": sent[0]})
+    usd = None
     if measured:
         usd = min(measured)   # conservative: the least any via says the amount is worth
         out["usdValue"] = str(usd)
         if dd is not None:
             out["usd"] = format_units(usd, dd)
-        if dt is not None and dd is not None:
-            out["unitPrice"] = format_units(usd * 10 ** (dt + 18) // (amt * 10 ** dd), 18)
+    out.update(usd_marginal(tok, amt, dt, dd, usd, rungs))
+    out["unitPrice"] = out["marginalUnitPrice"]   # the marginal price, no longer usdValue / amountIn (the average)
     if len(measured) >= 2:
         lo, hi = min(measured), max(measured)
         out["spread"] = {"min": str(lo), "max": str(hi), "diff": str(hi - lo), "bps": str((hi - lo) * 10_000 // hi)}

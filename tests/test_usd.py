@@ -162,7 +162,9 @@ def test_parity_vector(node):  # mutants: M26, M27, M33 (format_units), M48 (bps
     assert r["vias"][1]["legs"] == [{"tokenIn": T, "tokenOut": W, "amountIn": str(2 * E18), "out": str(10**15)},
                                     {"tokenIn": W, "tokenOut": D, "amountIn": str(E18), "out": "3000000000"}]
     assert (r["label"], r["dollarToken"], r["tokenDecimals"], r["dollarDecimals"]) == ("USD (via USDC)", D, 18, 6)
-    assert r["rpc"] == {"requests": 1} and n.calls == [6] and n.tags == ["latest", "hash:" + hex(BLOCK + 1)]
+    # pin flip 1 -> 2 requests, [6] -> [6, 10]: the 2nd aggregate reads the ladder 1e14, 1e17, 2e18 (capped) x (direct, T->WETH)
+    assert r["rpc"] == {"requests": 2} and n.calls == [6, 1 + 3 + 3 * 2]
+    assert n.tags == ["latest", "hash:" + hex(BLOCK + 1), "hash:" + hex(BLOCK + 1)]
     assert r["blockNumber"] == str(BLOCK + 1) and r["basis"] == API_BASIS
     json.dumps(r)   # JSON-safe: every amount is a decimal string
 
@@ -367,14 +369,17 @@ def test_route_that_does_not_connect_the_leg_is_not_measured(node, key, hops):  
     r = usd()
     bad = 0 if key[1] == D and key[0] == T else 1
     assert (r["vias"][bad]["status"], r["vias"][bad]["reason"]) == ("not measured", "route does not connect the leg tokens")
-    assert r["usdValue"] == ("3000000" if bad == 0 else "5000000") and r["rpc"]["requests"] == 1 and len(n.calls) == 1
+    assert r["usdValue"] == ("3000000" if bad == 0 else "5000000")
+    assert r["rpc"]["requests"] == 2 and n.calls == [6, 1 + 3 + 3 * 2]  # pin flip: the 2nd aggregate always reads the reference ladder (usd_reference_sizes) when decimals(token) answers; no via discovered
 
 
 def test_disconnected_direct_route_discovers_nothing(node):  # mutant: M57
     p = routed([X[0]], 10**6)
     p[(T, D, 2 * E18)] = (5_000_000, [(T, X[0], 2 * E18), (X[1], D, 10**6)])
-    r = usd() if node(p) else None
-    assert r["rpc"]["requests"] == 1 and len(r["vias"]) == 2 and r["usdValue"] == "3000000"
+    n = node(p)
+    r = usd()
+    assert len(r["vias"]) == 2 and r["usdValue"] == "3000000"
+    assert r["rpc"]["requests"] == 2 and n.calls == [6, 1 + 3 + 3 * 2]  # pin flip: the 2nd aggregate always reads the reference ladder (usd_reference_sizes) when decimals(token) answers; no via discovered
 
 
 # ---- inputs and anchors ---------------------------------------------------------------------------
@@ -415,7 +420,8 @@ def test_robinhood_dollar_is_usdg(node, monkeypatch):
 def test_weth_has_no_weth_via(node, token):  # mutant: M38 (WETH via for WETH)
     n = node({(W, D, E18): (3_000_000_000, [(W, D, E18)])})
     r = usd(token, E18)
-    assert [v["path"] for v in r["vias"]] == [[W, D]] and n.calls == [4]
+    # pin flip [4] -> [4, 5]: the 2nd aggregate is the direct via and the ladder 1e14, 1e17, 1e18 (capped), no WETH leg
+    assert [v["path"] for v in r["vias"]] == [[W, D]] and n.calls == [4, 1 + 1 + 3]
     assert (r["usd"], r["unitPrice"], r["spread"]) == ("3000", "3000", None)
 
 
@@ -447,7 +453,7 @@ def test_route_token_adds_a_via_in_one_pinned_request(node):  # mutant: M40 (sec
     ref = 7 * 10**6
     n = node(routed([X[0]], ref))
     r = usd()
-    assert r["rpc"] == {"requests": 2} and n.calls == [6, 6]
+    assert r["rpc"] == {"requests": 2} and n.calls == [6, 6 + 3 * 2]   # pin flip: + the ladder, 3 rungs x 2 legs
     assert n.tags == ["latest", "hash:" + hex(BLOCK + 1), "hash:" + hex(BLOCK + 1)]   # one header, one hash
     v = r["vias"][2]
     assert (v["path"], v["status"], v["usd"], v["scaledFrom"]) == ([T, X[0], D], "measured", "4000000", str(ref))
@@ -471,7 +477,8 @@ def test_robinhood_block_at_a_given_block(node, monkeypatch):  # mutant: M62 (46
     g = bp.CHAINS[4663]["tokens"]["USDG"].lower()
     n = node({(T, g, 2 * E18): (2_000_000, [(T, g, 2 * E18)])}, decimals={g: 6}, chain=4663)
     r = bp.usd_value("robinhood", T, str(2 * E18), block=123)
-    assert n.tags == ["0x7b", "hash:0x7b"] and r["blockNumber"] == "123" and r["usdValue"] == "2000000"
+    # pin flip: a 2nd request, the ladder, pinned at the same hash
+    assert n.tags == ["0x7b", "hash:0x7b", "hash:0x7b"] and r["blockNumber"] == "123" and r["usdValue"] == "2000000"
 
 
 def test_block_call_without_data_fails_closed(node, monkeypatch):  # mutant: M63 (ArbSys on every chain)
@@ -493,14 +500,14 @@ def test_second_request_must_honour_the_pin(node):  # mutant: M41 (pin of reques
 def test_route_tokens_are_deduplicated_and_skip_anchors(node):  # mutant: M42 (duplicates kept)
     n = node(routed([X[0], W, X[1], X[0], D, T, X[1]], 10**6))
     r = usd()
-    assert [v["path"][1] for v in r["vias"]][1:] == [W, X[0], X[1]] and n.calls == [6, 1 + 1 + 2 + 2 * 2]
+    assert [v["path"][1] for v in r["vias"]][1:] == [W, X[0], X[1]] and n.calls == [6, 1 + 1 + 2 + 2 * 2 + 3 * 2]   # pin flip: + the ladder
 
 
 def test_at_most_eight_vias(node):  # mutant: M43 (cap of 9)
     n = node(routed(X[:10], 10**6))
     r = usd()
     assert len(r["vias"]) == 8 and [v["path"][1] for v in r["vias"][2:]] == X[:6]
-    assert n.calls == [6, 1 + 1 + 2 + 2 * 6] and r["rpc"]["requests"] == 2
+    assert n.calls == [6, 1 + 1 + 2 + 2 * 6 + 3 * 2] and r["rpc"]["requests"] == 2   # pin flip: + the ladder, 3 rungs x 2 legs
 
 
 @pytest.mark.parametrize("ref,found", [(2**128 - 1, True), (2**128, False), (2**256 - 1, False)])
@@ -508,14 +515,17 @@ def test_route_amount_above_the_router_cap_adds_no_via(node, ref, found):  # mut
     n = node(routed([X[0]], ref))
     r = usd()
     assert [v["path"] for v in r["vias"]][2:] == ([[T, X[0], D]] if found else [])
-    assert r["rpc"]["requests"] == (2 if found else 1) and len(n.calls) == (2 if found else 1)
+    # pin flip: 2 requests either way (the ladder); the found via is the 2 legs more in the 2nd aggregate
+    assert r["rpc"]["requests"] == 2 and n.calls == [6, 1 + 3 + (2 if found else 0) + 3 * 2]
 
 
 def test_failed_direct_quote_discovers_nothing(node):
     p = routed([X[0]], 10**6)
     p[(T, D, 2 * E18)] = error("paused")
-    r = usd() if node(p) else None
-    assert r["rpc"]["requests"] == 1 and len(r["vias"]) == 2 and r["usdValue"] == "3000000"
+    n = node(p)
+    r = usd()
+    assert len(r["vias"]) == 2 and r["usdValue"] == "3000000"
+    assert r["rpc"]["requests"] == 2 and n.calls == [6, 1 + 3 + 3 * 2]  # pin flip: the 2nd aggregate always reads the reference ladder (usd_reference_sizes) when decimals(token) answers; no via discovered
 
 
 # ---- codec and constants ---------------------------------------------------------------------------
@@ -639,7 +649,7 @@ def test_node_without_blockhash_is_not_measured(node, token):  # mutant: M66 (fa
 def test_pinned_block_number_is_resolved_to_its_hash(node):  # mutant: M67 (header read at latest)
     n = node(parity_plans())
     r = usd(block=123)
-    assert n.tags == ["0x7b", "hash:0x7b"] and r["blockNumber"] == "123"
+    assert n.tags == ["0x7b", "hash:0x7b", "hash:0x7b"] and r["blockNumber"] == "123"   # pin flip: the ladder, same hash
 
 
 def test_header_of_another_block_than_the_pin_fails_closed(node):  # mutant: M68 (header number not checked)
