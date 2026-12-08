@@ -927,6 +927,9 @@ def aggregate3_data(calls: list) -> str:
     return "0x" + SEL_AGG3 + _enc(AGG3_IN, [calls]).hex()
 
 
+PIN_LOST = "your RPC stopped serving the block the probe is pinned to"
+
+
 class _SnapshotGone(Exception):
     """The node no longer serves the pinned block hash (a reorg), or takes no EIP-1898 blockHash at all."""
 
@@ -1115,7 +1118,9 @@ def _measure(cid: int, tok: str, dol: str, weth: str, amt: int, n: int, at: dict
     return dt, dd, vias, rungs
 
 
-def usd_value(chain, token: str, amount_in, block=None, *, ladder=True) -> dict:
+def usd_value(chain, token: str, amount_in, block=None, *, ladder=True, pinned=None) -> dict:
+    # pinned: (number, EIP-1898 pin) of a block the caller already read (find_token). Every read runs in that block
+    # hash, never on a new snapshot: a node that lost it raises PIN_LOST.
     cid = resolve_chain(chain)
     weth = CHAINS[cid]["tokens"]["WETH"].lower()
     tok = weth if str(token).strip().upper() == "ETH" else resolve_token(cid, token)
@@ -1140,12 +1145,14 @@ def usd_value(chain, token: str, amount_in, block=None, *, ladder=True) -> dict:
         return _multicall(url, calls, at)
 
     for _ in range(SNAPSHOT_TRIES):
-        n, at = _snapshot(url, tag)
+        n, at = _snapshot(url, tag) if pinned is None else pinned
         if pin is not None and n != pin:
             raise BPError("rpc_error", "your RPC did not answer at the requested block")
         try:
             got = _measure(cid, tok, dol, weth, amt, n, at, call, ladder)
         except _SnapshotGone:
+            if pinned is not None:
+                raise BPError("rpc_error", PIN_LOST) from None
             continue    # restart discovery on a new snapshot; never reuse candidates from the lost one
         break
     else:
@@ -1264,7 +1271,7 @@ def _find_string(r):
         return None
 
 
-def _find_depth(cid: int, tok: str, d, n: int) -> dict:
+def _find_depth(cid: int, tok: str, d, n: int, at: dict) -> dict:
     out = {"status": NOT_MEASURED, "usdValue": None, "usd": NOT_MEASURED, "blockNumber": str(n), "rungs": []}
     if tok == dollar_token(cid)[1]:
         return {**out, "reason": "the dollar token itself: 1 USD per unit by definition, not a depth"}
@@ -1274,7 +1281,8 @@ def _find_depth(cid: int, tok: str, d, n: int) -> dict:
     for k in FIND_RUNGS:
         amt = 10**d * k
         try:
-            v = usd_value(cid, tok, str(amt), block=n, ladder=False)   # a depth is the usdValue: no marginal read
+            # a depth is the usdValue (no marginal read), in the block of the metadata and code, by its hash
+            v = usd_value(cid, tok, str(amt), ladder=False, pinned=(n, at))
             got, usd, why = v["usdValue"], v["usd"], None if v["usdValue"] is not None else "no via measured at this block"
         except BPError as e:
             got, usd, why = None, NOT_MEASURED, str(e)
@@ -1314,7 +1322,7 @@ def find_token(chain, query, sources="onchain") -> dict:
         meta = _multicall(url, [_call3(c["address"], s) for c in shown for s in (SEL_SYMBOL, SEL_NAME, SEL_DECIMALS)], at) \
             if shown else []
     except _SnapshotGone:
-        raise BPError("rpc_error", "your RPC stopped serving the block the probe is pinned to") from None
+        raise BPError("rpc_error", PIN_LOST) from None
     found = []
     for i, c in enumerate(shown):
         a = c["address"]
@@ -1328,7 +1336,7 @@ def find_token(chain, query, sources="onchain") -> dict:
             depth = {"status": NOT_MEASURED, "usdValue": None, "usd": NOT_MEASURED, "blockNumber": str(n), "rungs": [],
                      "reason": why or "no contract code at this block"}
         else:
-            depth = _find_depth(cid, a, d, n)
+            depth = _find_depth(cid, a, d, n, at)
         found.append({"address": a, "chainId": cid, "sources": c["sources"], "symbol": _find_text(sym, FIND_TEXT),
                       "name": _find_text(nam, FIND_TEXT), "decimals": d, "blockNumber": str(n), "hasCode": has,
                       **({"codeError": why} if why else {}), "depth": depth,

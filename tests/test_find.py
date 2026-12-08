@@ -29,12 +29,15 @@ NM = bp.NOT_MEASURED
 
 class FindNode(Node):
     """Node plus symbol()/name() (meta[token] = (symbol, name); str, bytes, Raw or None for a revert) and eth_getCode
-    (code[token], default "0x60"). code_error and block_error make the node fail those reads with a BPError."""
+    (code[token], default "0x60"). code_error makes the node fail eth_getCode with a BPError; rung_error fails every
+    eth_chainId after the first (find_token's own): the read each rung's usd_value starts with."""
 
-    def __init__(self, plans, meta=None, code=None, code_error=None, block_error=None, **kw):
+    def __init__(self, plans, meta=None, code=None, code_error=None, rung_error=None, reorg_after=None, reorg_plans=None,
+                 **kw):
         super().__init__(plans, **kw)
+        self.reorg_after, self.reorg_plans = reorg_after, reorg_plans   # Node.reorg: the block at every height replaced
         self.meta, self.code = meta or {}, code or {}
-        self.code_error, self.block_error, self.code_tags = code_error, block_error, []
+        self.code_error, self.rung_error, self.code_tags, self.chain_reads = code_error, rung_error, [], 0
 
     def answer(self, target, cd, block):
         sel = cd[:4].hex()
@@ -54,8 +57,10 @@ class FindNode(Node):
             if self.code_error:
                 raise bp.BPError("rpc_error", self.code_error)
             return self.code.get(params[0].lower(), "0x60")
-        if method == "eth_getBlockByNumber" and params[0] != "latest" and self.block_error:
-            raise bp.BPError("rpc_error", self.block_error)
+        if method == "eth_chainId":
+            self.chain_reads += 1
+            if self.rung_error and self.chain_reads > 1:
+                raise bp.BPError("rpc_error", self.rung_error)
         return super().__call__(url, method, params)
 
 
@@ -111,13 +116,41 @@ def test_one_candidate_is_read_on_the_node_and_labelled(find):  # mutant: M119 (
 
 
 def test_one_block_pinned_by_hash_for_every_read(find):
-    # mutants: M120 (getCode at latest), M121 (rungs at latest), M122 (metadata at latest)
+    # mutants: M120 (getCode at latest), M121 (rungs at latest), M122 (metadata at latest), M250 (rungs by number)
+    # Red at a5092b2: usd_value re-read the header by number for every rung.
     n, r = find()
     num = int(r["candidates"][0]["blockNumber"])
     assert n.code_tags == [{"blockHash": n.hash_of(num, 0), "requireCanonical": True}]
     assert n.tags[0] == "latest" and n.tags.count("latest") == 1
-    assert set(n.tags[1:]) == {hex(num), "hash:" + hex(num)}   # usd_value by hex(n), every eth_call by hash
+    assert set(n.tags[1:]) == {"hash:" + hex(num)}   # one header read; every eth_call, the rungs' included, by its hash
     assert r["candidates"][0]["depth"]["blockNumber"] == str(num)
+
+
+PIN_LOST = "your RPC stopped serving the block the probe is pinned to"
+
+
+@pytest.mark.parametrize("reorg_after", [None, 1, 2, 4, 6])   # no reorg; before the first rung; between two rungs of
+def test_a_reorg_at_the_same_height_never_mixes_blocks_in_one_answer(find, reorg_after):   # a; between a and b; on b
+    # mutants: M250 (rungs by number), M251 (lost hash read as no via), M252 (lost hash retried on a new snapshot)
+    # Red at a5092b2: every rung read after the reorg came from the block that replaced the probe's, at its height,
+    # and b (deeper there) took the label. Aggregates: 1 is the metadata, then one per rung, a's three then b's three.
+    a, b = X[0], X[1]
+    before = {**ladder(a, 18, [1, 2, 3_000_000]), **ladder(b, 18, [4, 5, 1_000])}
+    after = {**ladder(a, 18, [7, 8, 9]), **ladder(b, 18, [10**9, 10**9, 10**9])}
+    n, r = find(api=answer([a, b]), plans=before, decimals={a: 18, b: 18}, reorg_after=reorg_after, reorg_plans=after)
+    num = int(r["candidates"][0]["blockNumber"])
+    got = {c["address"]: c for c in r["candidates"]}
+    for i, tok in enumerate((a, b)):
+        rungs = got[tok]["depth"]["rungs"]
+        for j, (g, k) in enumerate(zip(rungs, bp.FIND_RUNGS)):
+            read = 2 + 3 * i + j   # the aggregate this rung is
+            if reorg_after is None or read <= reorg_after:
+                assert (g["status"], g["usdValue"]) == ("measured", str(before[(tok, D, 10**18 * k)][0]))
+            else:
+                assert (g["status"], g["usdValue"], g.get("reason")) == (NM, None, PIN_LOST)
+    labelled = [c["address"] for c in r["candidates"] if c.get("label")]
+    assert labelled == ([a] if reorg_after != 1 else [])
+    assert n.tags.count("latest") == 1 and set(n.tags[1:]) == {"hash:" + hex(num)}   # no other block, by number or hash
 
 
 def _routed_rungs():
@@ -210,7 +243,7 @@ def test_code_error_from_the_node_is_scrubbed(find):  # mutant: M129 (codeError 
 
 
 def test_rung_error_from_the_node_is_scrubbed(find):  # mutant: M130 (rung reason not scrubbed)
-    n, r = find(env=KEY_URL, block_error="see node.invalid/v3/KEY0123456789abcdef")
+    n, r = find(env=KEY_URL, rung_error="see node.invalid/v3/KEY0123456789abcdef")
     d = r["candidates"][0]["depth"]
     assert d["status"] == NM and d["reason"] == "no rung measured at this block" and len(d["rungs"]) == 3
     for g in d["rungs"]:
