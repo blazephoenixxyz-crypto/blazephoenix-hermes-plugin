@@ -857,6 +857,7 @@ def test_quote_returns_only_the_verified_tx_fields(monkeypatch):  # mutants: M20
            "approval": {**FX["approval"], "gas": "0x1", "maxFeePerGas": "0x" + "ff" * 16}}
     monkeypatch.setenv("BLAZEPHOENIX_RPC_BASE", "https://node.invalid")
     monkeypatch.setattr(bp, "rpc", _node)
+    monkeypatch.setattr(bp, "read_exact", lambda *a, **k: None)   # no dry-run: never reach node.invalid
     monkeypatch.setattr(bp, "_round", lambda *a: (REQ, pv, dec))
     monkeypatch.setattr(bp.time, "time", lambda: NOW)
     out = bp.quote("base", TIN, TOUT, str(AMT), recipient=RCP, min_out=str(MIN))

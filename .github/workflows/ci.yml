@@ -23,7 +23,8 @@ jobs:
       # independent references of the differential tests; the `agent` host module is stubbed in tests/conftest.py).
       - run: python -m pip install -r tests/requirements.txt
       # A skipped offline test is a hole, not a pass: fail if anything is skipped.
-      - run: |
+      - shell: bash   # bash -eo pipefail: without it `pytest | tee` hides a pytest failure behind tee's exit 0
+        run: |
           python -m pytest tests/test_offline.py tests/test_find.py tests/test_thirdparty.py -q -rs | tee pytest.out
           ! grep -Eq "[0-9]+ skipped" pytest.out
 
@@ -55,6 +56,7 @@ jobs:
       - run: python -m pip install -r tests/requirements.txt
       - env:
           BLAZEPHOENIX_DEX_SRC: https://raw.githubusercontent.com/blazephoenixxyz-crypto/Blaze-Phoenix-Dex/main
+        shell: bash   # bash -eo pipefail, see the offline job
         run: |
           python -m pytest tests/test_dex_parity.py -q -rs | tee pytest.out
           ! grep -Eq "[0-9]+ skipped" pytest.out
