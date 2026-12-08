@@ -266,6 +266,15 @@ MUTANTS = {
     # the gate reads every leg of every hop, as the Router does per leg in _execScaled
     "M253 hook gate reads only the last leg": ("for j, leg in enumerate(hop[4])", "for j, leg in list(enumerate(hop[4]))[-1:]"),
     "M254 hook gate reads only the last hop": ("for i, hop in enumerate(route[0])", "for i, hop in list(enumerate(route[0]))[-1:]"),
+    # a previewPlan route that spends more than the leg amount is not measured (Blaze-Phoenix-API worker/codec.ts overspends)
+    "M230 USD leg overspend not checked": ("if h0[2] > amt or sum(leg[7] for leg in h0[4]) > amt:", "if False:"),
+    "M231 USD leg overspend on the first hop only": ("h0[2] > amt or sum(leg[7] for leg in h0[4]) > amt:", "h0[2] > amt:"),
+    "M232 USD leg overspend on the legs' sum only": ("if h0[2] > amt or sum(", "if sum("),
+    "M233 USD first hop spending exactly the leg amount refused": ("h0[2] > amt or", "h0[2] >= amt or"),
+    "M234 USD legs summing to exactly the leg amount refused": ("for leg in h0[4]) > amt:", "for leg in h0[4]) >= amt:"),
+    "M235 USD every via leg checked against the first leg's amount": ("pvs.append(_preview(results[k], a, b, amt))",
+                                                                       "pvs.append(_preview(results[k], a, b, legs[0][2]))"),
+    "M236 USD overspend read on the last hop": ('h0 = pv["route"][0][0]', 'h0 = pv["route"][0][-1]'),
 }
 
 # The optional third-party signals (thirdparty.py and the bp.py tool around it): each is red in
