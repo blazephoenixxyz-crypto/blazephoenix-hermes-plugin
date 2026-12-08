@@ -139,7 +139,8 @@ MUTANTS = {
     # find_token (tests/test_find.py)
     "M119 find omitted warning always": ("    if omitted:\n        warnings.append", "    if True:\n        warnings.append"),
     "M120 find getCode at latest": ('rpc(url, "eth_getCode", [a, at])', 'rpc(url, "eth_getCode", [a, "latest"])'),
-    "M121 find rungs at latest": ("str(amt), block=n, ladder=False)", "str(amt), ladder=False)"),
+    # M121 re-anchored on purpose (7377.8): the rungs now pass the find's own pin by hash, not its number
+    "M121 find rungs at latest": ("str(amt), ladder=False, pinned=(n, at))", "str(amt), ladder=False)"),
     "M122 find metadata at latest": ("for s in (SEL_SYMBOL, SEL_NAME, SEL_DECIMALS)], at)",
                                      'for s in (SEL_SYMBOL, SEL_NAME, SEL_DECIMALS)], "latest")'),
     "M123 find smallest rung kept": ("int(got) > int(best[0])", "int(got) < int(best[0])"),
@@ -222,9 +223,10 @@ MUTANTS = {
     "M183 USD rung without its WETH via": ("if len(base) == 2:", "if False:"),
     "M184 USD rung revert text not scrubbed": ("for v in vias + [v for _, rv in rungs for v in rv]:", "for v in vias:"),
     # find_token's depth is the usdValue of each rung: usd_value's reference ladder is not read for it
-    "M185 find reads the reference ladder": ("block=n, ladder=False)", "block=n, ladder=True)"),
+    # M185 and M187 re-anchored on purpose (7377.8): the rung call and usd_value's signature gained the pin by hash
+    "M185 find reads the reference ladder": ("str(amt), ladder=False, pinned=", "str(amt), ladder=True, pinned="),
     "M186 vias not read again without a ladder": ("    if found or sizes:", "    if sizes:"),
-    "M187 USD ladder off by default": ("*, ladder=True) -> dict:", "*, ladder=False) -> dict:"),
+    "M187 USD ladder off by default": ("*, ladder=True, pinned=None) -> dict:", "*, ladder=False, pinned=None) -> dict:"),
     # the impact is read against the unrounded marginal value (what the docs say), not against the rounded marginalUsdValue
     "M188 USD impact against the rounded marginal value": ("int(Fraction((amt * ref_usd - usd * size) * 10_000, amt * ref_usd))",
                                                           "int(Fraction((mv - usd) * 10_000, mv))"),
@@ -233,6 +235,13 @@ MUTANTS = {
     "M190 dry-run minimum re-sent when higher": ("if verify_min < mn:", "if verify_min != mn:"),
     "M191 dry-run minimum never sent": ("if verify_min < mn:", "if False:"),
     "M192 explicit min_out replaced by the preview-based one": ('if rcp and mn is None and pv["canExecute"]:', 'if rcp and pv["canExecute"]:'),
+    # find_token's depth rungs read the block of its metadata and code by hash (EIP-1898), never by number (7377.8)
+    "M250 find rungs pinned by number": ("str(amt), ladder=False, pinned=(n, at))", "str(amt), block=n, ladder=False)"),
+    "M251 find lost pin read as no via measured": ('if pinned is not None:\n                raise BPError("rpc_error", PIN_LOST)',
+                                                   'if False:\n                raise BPError("rpc_error", PIN_LOST)'),
+    "M252 find lost pin retried on a new snapshot by number": (
+        'if pinned is not None:\n                raise BPError("rpc_error", PIN_LOST) from None',
+        'if pinned is not None:\n                pinned, tag = None, hex(n)\n                continue'),
 }
 
 # The optional third-party signals (thirdparty.py and the bp.py tool around it): each is red in
