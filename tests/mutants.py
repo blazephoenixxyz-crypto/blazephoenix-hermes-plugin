@@ -246,6 +246,9 @@ MUTANTS = {
     "M247 kind table nibble (kind 8) lost": ("THETA_ATTR = 0x040A9400A9", "THETA_ATTR = 0x000A9400A9"),
     "M248 dispatch without the external branch": ("(_kind_has(kind, A_CONC_POOL) or kind == KIND_EXTERNAL)", "_kind_has(kind, A_CONC_POOL)"),
     "M249 dispatch without the pool-concentrated branch": ("(_kind_has(kind, A_CONC_POOL) or kind == KIND_EXTERNAL)", "(kind == KIND_EXTERNAL)"),
+    # the gate reads every leg of every hop, as the Router does per leg in _execScaled
+    "M253 hook gate reads only the last leg": ("for j, leg in enumerate(hop[4])", "for j, leg in list(enumerate(hop[4]))[-1:]"),
+    "M254 hook gate reads only the last hop": ("for i, hop in enumerate(route[0])", "for i, hop in list(enumerate(route[0]))[-1:]"),
 }
 
 # The optional third-party signals (thirdparty.py and the bp.py tool around it): each is red in

@@ -259,16 +259,16 @@ def _hook(bits):
     return "0x" + format((0xA11CE << 140) | bits, "040x")
 
 
-def _hooked(hook, kind, hops=1):
-    """The fixture route (1 hop, 5 legs) with its LAST leg set to `hook` and `kind`; with hops=2 the hop is split
-    through a middle token, so the hooked leg sits in the second hop."""
+def _hooked(hook, kind, hops=1, at=(-1, -1)):
+    """The fixture route (1 hop, 5 legs) with the leg at (hop, leg) index `at` (default: the LAST leg of the LAST hop)
+    set to `hook` and `kind`; with hops=2 the hop is split through a middle token."""
     route = copy.deepcopy(PV["route"])
     if hops == 2:
         mid = "0x" + "11" * 20
         first, second = copy.deepcopy(route[0][0]), copy.deepcopy(route[0][0])
         first[1], second[0] = mid, mid
         route[0] = [first, second]
-    leg = route[0][-1][4][-1]
+    leg = route[0][at[0]][4][at[1]]
     leg[1], leg[2] = hook, kind
     data = "0x" + bp.SEL_SWAP + bp._enc(bp.SWAP_IN, [route, AMT, MIN, RCP, int(REQ["deadline"])]).hex()
     return {**FX["tx"], "data": data}, route
@@ -313,14 +313,23 @@ def test_v4_dispatch_matches_the_router(monkeypatch, theta):  # mutants: M242 M2
         assert {k for k in range(256) if bp.runs_v4(k)} == {0, 7}
 
 
+def _where(route, at):
+    """The "hop i leg j" text bp.py writes for the leg at index `at` of `route`."""
+    i = at[0] % len(route[0])
+    return f"hop {i} leg {at[1] % len(route[0][i][4])}"
+
+
+# at=(0, 0) with hops=2 puts the hook on the first leg of the first hop: the Router gates every leg of every hop
+# (_execScaled), so a gate that reads only the last leg (M253) or only the last hop (M254) lets it through.
+@pytest.mark.parametrize("at", [(-1, -1), (0, 0)], ids=["last-leg-last-hop", "hop0-leg0"])
 @pytest.mark.parametrize("hops", [1, 2])
 @pytest.mark.parametrize("kind", [4, 8])
 @pytest.mark.parametrize("bits", [1 << 2, 1 << 3, DELTA_BITS, (1 << 2) | (1 << 7) | (1 << 6)])
-def test_v4_hook_that_returns_deltas_is_refused(bits, kind, hops):  # mutants: M240 M243 M244 M247
-    tx, route = _hooked(_hook(bits), kind, hops)
+def test_v4_hook_that_returns_deltas_is_refused(bits, kind, hops, at):  # mutants: M240 M243 M244 M247 M253 M254
+    tx, route = _hooked(_hook(bits), kind, hops, at)
     for node_route in (route, None):   # quote (the node's route) and verify_calldata (no route)
         msg = refused(tx, route=node_route)
-        assert "RouterE(9)" in msg and _hook(bits) in msg
+        assert "RouterE(9)" in msg and _hook(bits) in msg and _where(route, at) + ": V4 hook" in msg
 
 
 @pytest.mark.parametrize("kind", [0, 1, 5, 6, 9])
@@ -330,13 +339,15 @@ def test_delta_hook_on_a_leg_the_router_does_not_send_to_v4_passes(kind):  # mut
     assert out["ok"] and out["notChecked"] == []
 
 
+@pytest.mark.parametrize("at", [(-1, -1), (0, 0)], ids=["last-leg-last-hop", "hop0-leg0"])
 @pytest.mark.parametrize("hops", [1, 2])
 @pytest.mark.parametrize("bits", [1 << 7, 1 << 6, (1 << 7) | (1 << 6) | 0x3F33])
-def test_v4_hook_that_runs_in_the_swap_is_listed_as_not_checked(bits, hops):  # mutant: M245 (never listed)
-    tx, route = _hooked(_hook(bits), 8, hops)
+def test_v4_hook_that_runs_in_the_swap_is_listed_as_not_checked(bits, hops, at):  # mutants: M245 (never listed) M253 M254
+    tx, route = _hooked(_hook(bits), 8, hops, at)
     out = verify(tx, route=None)
     assert out["ok"] and len(out["notChecked"]) == 1
     assert _hook(bits) in out["notChecked"][0] and "Hub" in out["notChecked"][0]
+    assert _where(route, at) + " runs V4 hook" in out["notChecked"][0]
 
 
 @pytest.mark.parametrize("hook", [_hook(0x10), _hook(0x3F33), _hook(0), "0x" + "00" * 20])
