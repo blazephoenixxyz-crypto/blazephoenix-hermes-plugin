@@ -933,7 +933,7 @@ def _preview(r, tin: str, tout: str, amt: int) -> tuple:
         return None, "empty route"
     if not route_consistent(pv["route"], tin, tout):
         return None, "route does not connect the leg tokens"
-    h0 = pv["route"][0][0]   # @blazephoenix/sdk codec.ts overspends: the first hop, or its legs, above the leg amount
+    h0 = pv["route"][0][0]   # Blaze-Phoenix-API worker/codec.ts overspends: the first hop, or its legs, above the leg amount
     if h0[2] > amt or sum(leg[7] for leg in h0[4]) > amt:
         return None, "route spends more than the leg amount"
     if pv["netOut"] == 0:
