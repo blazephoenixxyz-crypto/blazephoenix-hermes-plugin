@@ -94,7 +94,7 @@ MUTANTS = {
     "M77 percent-encoded form missing": ('lambda a: [urllib.parse.quote(urllib.parse.unquote(a), safe="!\'()*~-._")],', "lambda a: [],"),
     "M78 JSON-escaped form missing": ("lambda a: [j for x in (a, urllib.parse.unquote(a)) for j in _json(x)],", "lambda a: [],"),
     "M79 HTML-escaped form missing": ("lambda a: [_html(x) for x in (a, urllib.parse.unquote(a))],", "lambda a: [],"),
-    "M80 base64 user info missing": ("longs |= {_skel(basic)[0]}", "pass"),
+    "M80 base64 user info missing": ('longs |= _longs(basics + [b.rstrip("=") for b in basics])', "pass"),
     "M81 fragment not removed": ('creds += [p["user"], p["pw"], p["frag"]]', 'creds += [p["user"], p["pw"]]'),
     "M82 raw text compared": ('return c.isspace() or unicodedata.category(c) in ("Cc", "Cf", "Cs") or any(a <= ord(c) <= b for a, b in _IGNORABLE)', "return False"),
     "M83 via revert text not scrubbed": ('clean = _scrub(v["reason"], url)', 'clean = v["reason"]'),
@@ -124,8 +124,8 @@ MUTANTS = {
     "M116 suffix stripped from the caller's tx in place": ("data = data[:-len(sfx)]", 'data = data[:-len(sfx)]; tx["data"] = "0x" + data.hex()'),
     "M117 suffix label always present": ('ERC-8021 bytes)"] if tagged else [])', 'ERC-8021 bytes)"] if True else [])'),
     "M118 suffix not removed": ("    if tagged:   #", "    if False:   #"),
-    "M100 execution danger line": ('"danger" if gap > HARD_IMPACT_BPS', '"danger" if gap > 10 * HARD_IMPACT_BPS'),
-    "M101 execution caution off": ('"caution" if abs(gap) > tol else "ok"', '"ok"'),
+    "M100 execution danger line": ("at_hard_line = scaled >= HARD_IMPACT_BPS * net", "at_hard_line = scaled >= 10 * HARD_IMPACT_BPS * net"),
+    "M101 execution caution off": ('"caution" if above or below else "ok"', '"ok"'),
     "M102 dry-run revert treated ok": ('out["verdict"] = "danger" if pv["canExecute"] else "blocked"', 'out["verdict"] = "ok"'),
     "M103 gap floor division": ("gap = abs(d) * 10_000 // net * (1 if d >= 0 else -1)", "gap = d * 10_000 // net"),
     "M104 path check always true": ("    return key(a) == key(b)", "    return True"),
@@ -139,7 +139,8 @@ MUTANTS = {
     # find_token (tests/test_find.py)
     "M119 find omitted warning always": ("    if omitted:\n        warnings.append", "    if True:\n        warnings.append"),
     "M120 find getCode at latest": ('rpc(url, "eth_getCode", [a, at])', 'rpc(url, "eth_getCode", [a, "latest"])'),
-    "M121 find rungs at latest": ("str(amt), block=n, ladder=False)", "str(amt), ladder=False)"),
+    # M121 re-anchored on purpose (7377.8): the rungs now pass the find's own pin by hash, not its number
+    "M121 find rungs at latest": ("str(amt), ladder=False, pinned=(n, at))", "str(amt), ladder=False)"),
     "M122 find metadata at latest": ("for s in (SEL_SYMBOL, SEL_NAME, SEL_DECIMALS)], at)",
                                      'for s in (SEL_SYMBOL, SEL_NAME, SEL_DECIMALS)], "latest")'),
     "M123 find smallest rung kept": ("int(got) > int(best[0])", "int(got) < int(best[0])"),
@@ -222,9 +223,10 @@ MUTANTS = {
     "M183 USD rung without its WETH via": ("if len(base) == 2:", "if False:"),
     "M184 USD rung revert text not scrubbed": ("for v in vias + [v for _, rv in rungs for v in rv]:", "for v in vias:"),
     # find_token's depth is the usdValue of each rung: usd_value's reference ladder is not read for it
-    "M185 find reads the reference ladder": ("block=n, ladder=False)", "block=n, ladder=True)"),
+    # M185 and M187 re-anchored on purpose (7377.8): the rung call and usd_value's signature gained the pin by hash
+    "M185 find reads the reference ladder": ("str(amt), ladder=False, pinned=", "str(amt), ladder=True, pinned="),
     "M186 vias not read again without a ladder": ("    if found or sizes:", "    if sizes:"),
-    "M187 USD ladder off by default": ("*, ladder=True) -> dict:", "*, ladder=False) -> dict:"),
+    "M187 USD ladder off by default": ("*, ladder=True, pinned=None) -> dict:", "*, ladder=False, pinned=None) -> dict:"),
     # the impact is read against the unrounded marginal value (what the docs say), not against the rounded marginalUsdValue
     "M188 USD impact against the rounded marginal value": ("int(Fraction((amt * ref_usd - usd * size) * 10_000, amt * ref_usd))",
                                                           "int(Fraction((mv - usd) * 10_000, mv))"),
@@ -233,12 +235,66 @@ MUTANTS = {
     "M190 dry-run minimum re-sent when higher": ("if verify_min < mn:", "if verify_min != mn:"),
     "M191 dry-run minimum never sent": ("if verify_min < mn:", "if False:"),
     "M192 explicit min_out replaced by the preview-based one": ('if rcp and mn is None and pv["canExecute"]:', 'if rcp and pv["canExecute"]:'),
+    "M193 plain http to a remote node accepted": ('    return scheme == "http" and host in _LOCAL_HOSTS\n', '    return scheme == "http"\n'),
+    "M194 local http node refused": ('_LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")', '_LOCAL_HOSTS = ()'),
+    "M195 unparsable RPC URL escapes as a raw error": ("    except ValueError:\n        return False\n    scheme", "    except KeyError:\n        return False\n    scheme"),
+    "M196 https without a host accepted": ("        return bool(host)\n", "        return True\n"),
+    "M200 zero recipient accepted": ("    if int(to, 16) == 0:\n", "    if False:\n"),
+    "M201 hosted tx fields passed on unverified": ('out["unsignedTx"] = {"to": dec["tx"]["to"],', 'out["unsignedTx"] = {**dec["tx"], "to": dec["tx"]["to"],'),
+    "M202 hosted approval fields passed on unverified": (
+        'out["approval"] = {k: ap[k] for k in ("token", "spender", "amount")} if ap is not None else None',
+        'out["approval"] = ap'),
+    "M220 execution hard line exclusive": ("at_hard_line = scaled >= HARD_IMPACT_BPS * net", "at_hard_line = scaled > HARD_IMPACT_BPS * net"),
+    "M221 execution tolerance on the truncated gap": ("above, below = scaled > tol * net, scaled < -tol * net",
+                                                       "above, below = gap > tol, gap < -tol"),
+    "M222 execution hard line on the truncated gap": ("at_hard_line = scaled >= HARD_IMPACT_BPS * net", "at_hard_line = gap > HARD_IMPACT_BPS"),
+    "M210 base64 user info only padded": ('_longs(basics + [b.rstrip("=") for b in basics])', "_longs(basics)"),
+    "M211 base64url user info missing": (", base64.urlsafe_b64encode(raw).decode()]", "]"),
+    "M212 base64 user info outside _FORMS": ('longs |= _longs(basics + [b.rstrip("=") for b in basics])',
+                                             'longs |= {_skel(b)[0] for b in basics + [b.rstrip("=") for b in basics]}'),
+    # the Router's V4 hook gate (RouterE(9)), copied from bp-dex and pinned by tests/fixtures/router-hook-gate.json
+    "M240 V4 hook that returns deltas accepted": ("        if int(hook, 16) & HOOK_DELTA_FLAGS:\n", "        if False:\n"),
+    "M241 hook gate on every kind": ("if int(leg[1], 16) != 0 and runs_v4(leg[2])]", "if int(leg[1], 16) != 0]"),
+    "M242 dispatch without the reserves branch": ("    return (not _kind_has(kind, A_RESERVES) and not (", "    return (not ("),
+    "M243 hook gate on kind 4 only": ("and runs_v4(leg[2])]", "and leg[2] == 4]"),
+    "M244 delta flags without 1<<2": ("HOOK_DELTA_FLAGS = (1 << 3) | (1 << 2)", "HOOK_DELTA_FLAGS = (1 << 3)"),
+    "M245 Hub-gated hook never listed as not checked": ("for i, j, hook in hooked if int(hook, 16) & HOOK_SWAP_FLAGS]",
+                                                        "for i, j, hook in hooked if False]"),
+    "M246 every V4 hook listed as not checked": ("for i, j, hook in hooked if int(hook, 16) & HOOK_SWAP_FLAGS]",
+                                                 "for i, j, hook in hooked]"),
+    "M247 kind table nibble (kind 8) lost": ("THETA_ATTR = 0x040A9400A9", "THETA_ATTR = 0x000A9400A9"),
+    "M248 dispatch without the external branch": ("(_kind_has(kind, A_CONC_POOL) or kind == KIND_EXTERNAL)", "_kind_has(kind, A_CONC_POOL)"),
+    "M249 dispatch without the pool-concentrated branch": ("(_kind_has(kind, A_CONC_POOL) or kind == KIND_EXTERNAL)", "(kind == KIND_EXTERNAL)"),
+    # the gate reads every leg of every hop, as the Router does per leg in _execScaled
+    "M253 hook gate reads only the last leg": ("for j, leg in enumerate(hop[4])", "for j, leg in list(enumerate(hop[4]))[-1:]"),
+    "M254 hook gate reads only the last hop": ("for i, hop in enumerate(route[0])", "for i, hop in list(enumerate(route[0]))[-1:]"),
+    # a previewPlan route that spends more than the leg amount is not measured (Blaze-Phoenix-API worker/codec.ts overspends)
+    "M230 USD leg overspend not checked": ("if h0[2] > amt or sum(leg[7] for leg in h0[4]) > amt:", "if False:"),
+    "M231 USD leg overspend on the first hop only": ("h0[2] > amt or sum(leg[7] for leg in h0[4]) > amt:", "h0[2] > amt:"),
+    "M232 USD leg overspend on the legs' sum only": ("if h0[2] > amt or sum(", "if sum("),
+    "M233 USD first hop spending exactly the leg amount refused": ("h0[2] > amt or", "h0[2] >= amt or"),
+    "M234 USD legs summing to exactly the leg amount refused": ("for leg in h0[4]) > amt:", "for leg in h0[4]) >= amt:"),
+    "M235 USD every via leg checked against the first leg's amount": ("pvs.append(_preview(results[k], a, b, amt))",
+                                                                       "pvs.append(_preview(results[k], a, b, legs[0][2]))"),
+    "M236 USD overspend read on the last hop": ('h0 = pv["route"][0][0]', 'h0 = pv["route"][0][-1]'),
+    # find_token's depth rungs read the block of its metadata and code by hash (EIP-1898), never by number (7377.8)
+    "M250 find rungs pinned by number": ("str(amt), ladder=False, pinned=(n, at))", "str(amt), block=n, ladder=False)"),
+    "M251 find lost pin read as no via measured": ('if pinned is not None:\n                raise BPError("rpc_error", PIN_LOST)',
+                                                   'if False:\n                raise BPError("rpc_error", PIN_LOST)'),
+    "M252 find lost pin retried on a new snapshot by number": (
+        'if pinned is not None:\n                raise BPError("rpc_error", PIN_LOST) from None',
+        'if pinned is not None:\n                pinned, tag = None, hex(n)\n                continue'),
 }
 
 # The optional third-party signals (thirdparty.py and the bp.py tool around it): each is red in
 # tests/test_thirdparty.py (its header names the test). Each entry: [(file, old, new), ...].
 _TP_GUARD = '    except Exception:  # a provider failure stays inside the signal: status "unavailable"\n'
 _TP_ROUND = "    a = abs(x)\n    n = math.floor(a)\n    if a - n >= 0.5:\n        n += 1\n    return -n if x < 0 else n\n"
+_TP_ROWS = ('    if board is None or not isinstance(board.get("rows"), list):'
+            '   # no rows list: no answer about any token\n        return out\n')
+_TP_BOARD_FIELDS = ('    out["providerDisclaimer"] = _str(board.get("disclaimer"))\n'
+                    '    out["checkedAt"] = _iso_ms(board.get("generatedAt"))\n')
+
 FILE_MUTANTS = {
     "TP1 signal merged into the quote object": [("bp.py",
         "        \"measuredOn\": f\"your RPC (BLAZEPHOENIX_RPC_{CHAINS[cid]['key']}), Quoter {CHAINS[cid]['quoter']}\",\n",
@@ -310,6 +366,24 @@ FILE_MUTANTS = {
         '        symbol=_str(body.get("symbol")),\n', '        symbol=body.get("symbol"),\n')],
     "TP26 impostor kinds iterated without a list check": [("thirdparty.py",
         "        strong = isinstance(kinds, list) and any(", "        strong = any(")],
+    "TP27 provider text shown raw": [("thirdparty.py",
+        '    return "".join(c for c in v if unicodedata.category(c) not in _bp.FIND_STRIP)\n', "    return v\n")],
+    "TP28 format (bidi) characters kept in provider text": [("thirdparty.py",
+        "not in _bp.FIND_STRIP)", 'not in ("Cc", "Cs", "Zl", "Zp"))')],
+    "TP29 impostor verdict gated on the cleaned symbol": [("thirdparty.py",
+        "        if strong and isinstance(claimed, str) and claimed:\n", "        if strong and sym:\n")],
+    "TP33 empty imitated symbol in the headline": [("thirdparty.py",
+        'headline=f"Imitates {sym}" if sym else', 'headline=f"Imitates {sym}" if True else')],
+    "TP34 every impostor headline without its symbol": [("thirdparty.py",
+        'headline=f"Imitates {sym}" if sym else', 'headline=f"Imitates {sym}" if False else')],
+    "TP30 malformed board read as a board with no rows": [("thirdparty.py", _TP_ROWS,
+        "    if board is None:\n        return out\n"
+        "    if not isinstance(board.get(\"rows\"), list):\n        board = dict(board, rows=[])\n")],
+    "TP31 board fields shown before the rows check": [("thirdparty.py", _TP_ROWS + _TP_BOARD_FIELDS,
+        "    if board is None:\n        return out\n" + _TP_BOARD_FIELDS
+        + "    if not isinstance(board.get(\"rows\"), list):\n        return out\n")],
+    "TP32 empty rows list taken as malformed": [("thirdparty.py",
+        'if board is None or not isinstance(board.get("rows"), list):', 'if board is None or not board.get("rows"):')],
 }
 
 # Known survivors: none today, every mutant above is killed. A name listed here would not fail CI.

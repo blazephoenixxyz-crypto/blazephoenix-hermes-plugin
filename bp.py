@@ -268,9 +268,27 @@ def rpc_url(cid: int) -> str:
     from agent.secret_scope import get_secret
     name = _rpc_env(cid)
     url = (get_secret(name) or "").strip()
-    if not url.startswith(("https://", "http://")):
-        raise BPError("rpc_required", f"set {name} to your own node URL for {CHAINS[cid]['name']} (any provider)")
+    if not _rpc_url_allowed(url):
+        raise BPError("rpc_required", f"set {name} to your own node URL for {CHAINS[cid]['name']} (any provider): "
+                      "https://, or http:// only for a node on this machine (localhost)")
     return url
+
+
+_LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
+
+
+def _rpc_url_allowed(url: str) -> bool:
+    """https anywhere; plain http only to a node on this machine (as @blazephoenix/sdk isAllowedRpcUrl).
+    Over http to anywhere else the key in the URL and every eth_call result travel in the clear."""
+    try:
+        u = urllib.parse.urlsplit(url)
+        host = u.hostname
+    except ValueError:
+        return False
+    scheme = u.scheme.lower()
+    if scheme == "https":
+        return bool(host)
+    return scheme == "http" and host in _LOCAL_HOSTS
 
 
 def _secrets() -> list:
@@ -411,8 +429,10 @@ def _redact(text: str, secrets: list) -> str | None:
         segs += [urllib.parse.unquote(s) for s in segs]
         longs |= _longs([url, p["bare"], p["netloc"], p["host"], p["path"], p["query"], *creds, *segs])
         if p["at"]:   # an Authorization: Basic header the node may print back
-            basic = base64.b64encode(f"{urllib.parse.unquote(p['user'])}:{urllib.parse.unquote(p['pw'])}".encode()).decode()
-            longs |= {_skel(basic)[0]}                                                      # F5, as sent
+            raw = f"{urllib.parse.unquote(p['user'])}:{urllib.parse.unquote(p['pw'])}".encode()
+            basics = [base64.b64encode(raw).decode(), base64.urlsafe_b64encode(raw).decode()]
+            # F5: base64 or base64url, padded or not, each in every _FORMS spelling (%-encoded, JSON, HTML)
+            longs |= _longs(basics + [b.rstrip("=") for b in basics])
         shorts |= {s for s in segs if 0 < len(_skel(s)[0]) < _SHORT}
     text = _cut(text, _order(longs))
     for p in sorted(shorts, key=lambda s: (-len(_skel(s)[0]), _skel(s)[0], s)):
@@ -471,6 +491,34 @@ def route_consistent(route, tin: str, tout: str) -> bool:
             and all(len(h[4]) > 0 for h in hops))
 
 
+# The Router's V4 hook gate, copied from bp-dex 0d32d2f so the pure verifier refuses from calldata what the
+# Router refuses with RouterE(9). Pinned line by line: tests/fixtures/router-hook-gate.json, checked here by
+# tests/test_offline.py and against bp-dex itself by tests/test_dex_parity.py.
+THETA_ATTR = 0x040A9400A9                  # BlazePhoenixCore.sol: 4 attribute bits per kind, kind k at [4k+3 : 4k]
+A_RESERVES, A_CONC_POOL, A_CONC_SING = 0x1, 0x2, 0x4
+KIND_EXTERNAL = 9
+HOOK_DELTA_FLAGS = (1 << 3) | (1 << 2)     # Core.hookAltersDeltas: the hook can return swap deltas
+HOOK_SWAP_FLAGS = 0xCC                     # Core.hookRunsInSwap: the manager enters the hook during a swap
+
+
+def _kind_has(kind: int, mask: int) -> bool:
+    return ((THETA_ATTR >> (kind << 2)) & 0xF) & mask == mask
+
+
+def runs_v4(kind: int) -> bool:
+    """Does the Router send a leg of this kind to the V4 singleton (Router._execScaled: reserves first, then
+    pool-concentrated or external, then the singleton)? Only there are the leg's hooks gated."""
+    return (not _kind_has(kind, A_RESERVES) and not (_kind_has(kind, A_CONC_POOL) or kind == KIND_EXTERNAL)
+            and _kind_has(kind, A_CONC_SING))
+
+
+def v4_hooks(route) -> list:
+    """(hop, leg, hook) for every leg the Router sends to V4 with a nonzero hook. A leg the Router would
+    scale to zero input is skipped there before the gate; it is gated here anyway (stricter, fails closed)."""
+    return [(i, j, leg[1]) for i, hop in enumerate(route[0]) for j, leg in enumerate(hop[4])
+            if int(leg[1], 16) != 0 and runs_v4(leg[2])]
+
+
 def phoenix_check(pv: dict, tin: str, tout: str) -> str:
     impact = min(10_000, pv["route"][4])
     if not pv["canExecute"] or not route_consistent(pv["route"], tin, tout):
@@ -516,7 +564,7 @@ def read_exact(cid: int, url: str, tin: str, tout: str, amt: int, block: str = "
 
 def execution_check(pv: dict, x, tol: int) -> dict:
     """The preview against the dry-run, as @blazephoenix/sdk executionCheck: no fill in the dry-run
-    while the preview executes, or a preview above it past the hard line, is danger; a gap beyond
+    while the preview executes, or a preview above it at or past the hard line, is danger; a gap beyond
     your slippage is caution."""
     if x is None:
         return {"established": False, "verdict": "not established", "toleranceBps": tol,
@@ -530,11 +578,15 @@ def execution_check(pv: dict, x, tol: int) -> dict:
     d = pv["netOut"] - net
     gap = abs(d) * 10_000 // net * (1 if d >= 0 else -1)   # truncated toward zero, as BigInt division
     out["gapBps"], out["samePath"] = gap, x["samePath"]
-    out["verdict"] = "danger" if gap > HARD_IMPACT_BPS else "caution" if abs(gap) > tol else "ok"
+    # Thresholds compare the unrounded gap by cross-multiplication; only the reported gapBps is truncated.
+    scaled = d * 10_000
+    above, below = scaled > tol * net, scaled < -tol * net
+    at_hard_line = scaled >= HARD_IMPACT_BPS * net   # inclusive, as for the price impact
+    out["verdict"] = "danger" if at_hard_line else "caution" if above or below else "ok"
     out["note"] = ("The preview promises more than the dry-run pays: the minimum is set from the dry-run, so the swap reverts rather than under-deliver."
-                   if gap > tol else
+                   if above else
                    "The fast preview is conservative here (thin concentrated venue): execution pays more than it shows. The quote and the minimum use the dry-run."
-                   if gap < -tol else "The preview and the dry-run agree within your slippage.")
+                   if below else "The preview and the dry-run agree within your slippage.")
     if not x["samePath"]:
         out["note"] += " The dry-run priced a different path; the minimum stays on the preview."
     return out
@@ -566,6 +618,8 @@ def verify_swap(cid: int, tx: dict, *, token_in: str, token_out: str, amount_in:
         bad.append(f"amountIn {amt} != {amount_in}")
     if to != rcp:
         bad.append(f"recipient {to} != {rcp}")
+    if int(to, 16) == 0:
+        bad.append("recipient is the zero address: the output would be burned")
     if mn < max(min_out, 1):
         bad.append(f"userMinOut {mn} < required {max(min_out, 1)}")
     if deadline is not None and dl != deadline:
@@ -576,6 +630,10 @@ def verify_swap(cid: int, tx: dict, *, token_in: str, token_out: str, amount_in:
         bad.append("route does not connect tokenIn to tokenOut")
     if route is not None and r != route:
         bad.append("encoded route differs from the route your node returned")
+    hooked = v4_hooks(r)
+    for i, j, hook in hooked:
+        if int(hook, 16) & HOOK_DELTA_FLAGS:
+            bad.append(f"hop {i} leg {j}: V4 hook {hook} can return swap deltas, the Router refuses it (RouterE(9))")
     if approval is not None and (str(approval.get("token", "")).lower() != tin
                                  or str(approval.get("spender", "")).lower() != c["router"].lower()
                                  or int(str(approval.get("amount", "0"))) != amount_in):
@@ -586,10 +644,16 @@ def verify_swap(cid: int, tx: dict, *, token_in: str, token_out: str, amount_in:
     return {"ok": True, "function": "swapExactIn", "router": c["router"], "amountIn": str(amt),
             "userMinOut": str(mn), "recipient": to, "deadline": dl, "hops": len(r[0]),
             "checked": ["router address", "selector", "canonical encoding", "amountIn", "recipient",
-                        "userMinOut", "deadline", "route connects tokenIn to tokenOut", "value"]
+                        "userMinOut", "deadline", "route connects tokenIn to tokenOut", "value",
+                        "no V4 hook that can return swap deltas (hook address bits)"]
             + (["route equals your node's preview"] if route is not None else [])
             + (["Base Builder Code suffix (exact ERC-8021 bytes)"] if tagged else [])
-            + (["exact approval"] if approval is not None else [])}
+            + (["exact approval"] if approval is not None else []),
+            # The Router's second RouterE(9) reads the Hub (hookPaused); calldata alone cannot decide it.
+            "notChecked": [f"hook admission: hop {i} leg {j} runs V4 hook {hook} in the swap; the Router refuses it "
+                           "(RouterE(9)) while the Hub has it paused (revoked, or its code changed since it was "
+                           "pinned), which is Hub state on your node, not in the calldata"
+                           for i, j, hook in hooked if int(hook, 16) & HOOK_SWAP_FLAGS]}
 
 
 # ---- quote -------------------------------------------------------------------------------------
@@ -703,8 +767,12 @@ def quote(chain, token_in: str, token_out: str, amount_in, recipient: str | None
         out["verification"] = verify_swap(cid, dec["tx"], token_in=tin, token_out=tout, amount_in=amt,
                                           recipient=rcp, min_out=verify_min, deadline=int(req["deadline"]),
                                           route=pv["route"], approval=dec.get("approval"))
-        out["approval"] = dec.get("approval")
-        out["unsignedTx"] = {**dec["tx"], "chainId": cid}
+        # Only the fields verify_swap checked leave here: gas, fees, nonce or sender from the hosted
+        # decode are never read, so they are not passed on (your wallet sets gas and fees).
+        ap = dec.get("approval")
+        out["approval"] = {k: ap[k] for k in ("token", "spender", "amount")} if ap is not None else None
+        out["unsignedTx"] = {"to": dec["tx"]["to"], "data": dec["tx"]["data"], "value": dec["tx"].get("value", "0"),
+                             "chainId": cid}
         out["note"] = "Unsigned. Review it, then sign in your own wallet; this plugin never signs or sends."
     elif dec.get("txError"):
         out["txError"] = dec["txError"]
@@ -859,6 +927,9 @@ def aggregate3_data(calls: list) -> str:
     return "0x" + SEL_AGG3 + _enc(AGG3_IN, [calls]).hex()
 
 
+PIN_LOST = "your RPC stopped serving the block the probe is pinned to"
+
+
 class _SnapshotGone(Exception):
     """The node no longer serves the pinned block hash (a reorg), or takes no EIP-1898 blockHash at all."""
 
@@ -919,8 +990,9 @@ def _capped(reason: str) -> str:
     return reason[:len(_ERROR_HEAD) + REVERT_TEXT + 1]
 
 
-def _preview(r, tin: str, tout: str) -> tuple:
-    """(preview, None) for a usable previewPlan answer of the leg tin -> tout, else (None, reason). Absent is not zero."""
+def _preview(r, tin: str, tout: str, amt: int) -> tuple:
+    """(preview, None) for a usable previewPlan answer of the leg tin -> tout for amt, else (None, reason).
+    Absent is not zero."""
     ok, ret = r
     if not ok:
         return None, _revert_reason(ret)
@@ -932,6 +1004,9 @@ def _preview(r, tin: str, tout: str) -> tuple:
         return None, "empty route"
     if not route_consistent(pv["route"], tin, tout):
         return None, "route does not connect the leg tokens"
+    h0 = pv["route"][0][0]   # Blaze-Phoenix-API worker/codec.ts overspends: the first hop, or its legs, above the leg amount
+    if h0[2] > amt or sum(leg[7] for leg in h0[4]) > amt:
+        return None, "route spends more than the leg amount"
     if pv["netOut"] == 0:
         return None, "netOut is 0"
     return pv, None
@@ -952,8 +1027,8 @@ def _vias_from(results: list, specs: list) -> tuple:
     vias, k, direct = [], 0, None
     for path, legs in specs:
         pvs = []
-        for a, b, _ in legs:
-            pvs.append(_preview(results[k], a, b))
+        for a, b, amt in legs:
+            pvs.append(_preview(results[k], a, b, amt))
             k += 1
         via = {"path": path, "legs": [{"tokenIn": a, "tokenOut": b, "amountIn": str(amt),
                                        **({"out": str(pv["netOut"])} if pv else {})}
@@ -1043,7 +1118,9 @@ def _measure(cid: int, tok: str, dol: str, weth: str, amt: int, n: int, at: dict
     return dt, dd, vias, rungs
 
 
-def usd_value(chain, token: str, amount_in, block=None, *, ladder=True) -> dict:
+def usd_value(chain, token: str, amount_in, block=None, *, ladder=True, pinned=None) -> dict:
+    # pinned: (number, EIP-1898 pin) of a block the caller already read (find_token). Every read runs in that block
+    # hash, never on a new snapshot: a node that lost it raises PIN_LOST.
     cid = resolve_chain(chain)
     weth = CHAINS[cid]["tokens"]["WETH"].lower()
     tok = weth if str(token).strip().upper() == "ETH" else resolve_token(cid, token)
@@ -1068,12 +1145,14 @@ def usd_value(chain, token: str, amount_in, block=None, *, ladder=True) -> dict:
         return _multicall(url, calls, at)
 
     for _ in range(SNAPSHOT_TRIES):
-        n, at = _snapshot(url, tag)
+        n, at = _snapshot(url, tag) if pinned is None else pinned
         if pin is not None and n != pin:
             raise BPError("rpc_error", "your RPC did not answer at the requested block")
         try:
             got = _measure(cid, tok, dol, weth, amt, n, at, call, ladder)
         except _SnapshotGone:
+            if pinned is not None:
+                raise BPError("rpc_error", PIN_LOST) from None
             continue    # restart discovery on a new snapshot; never reuse candidates from the lost one
         break
     else:
@@ -1192,7 +1271,7 @@ def _find_string(r):
         return None
 
 
-def _find_depth(cid: int, tok: str, d, n: int) -> dict:
+def _find_depth(cid: int, tok: str, d, n: int, at: dict) -> dict:
     out = {"status": NOT_MEASURED, "usdValue": None, "usd": NOT_MEASURED, "blockNumber": str(n), "rungs": []}
     if tok == dollar_token(cid)[1]:
         return {**out, "reason": "the dollar token itself: 1 USD per unit by definition, not a depth"}
@@ -1202,7 +1281,8 @@ def _find_depth(cid: int, tok: str, d, n: int) -> dict:
     for k in FIND_RUNGS:
         amt = 10**d * k
         try:
-            v = usd_value(cid, tok, str(amt), block=n, ladder=False)   # a depth is the usdValue: no marginal read
+            # a depth is the usdValue (no marginal read), in the block of the metadata and code, by its hash
+            v = usd_value(cid, tok, str(amt), ladder=False, pinned=(n, at))
             got, usd, why = v["usdValue"], v["usd"], None if v["usdValue"] is not None else "no via measured at this block"
         except BPError as e:
             got, usd, why = None, NOT_MEASURED, str(e)
@@ -1242,7 +1322,7 @@ def find_token(chain, query, sources="onchain") -> dict:
         meta = _multicall(url, [_call3(c["address"], s) for c in shown for s in (SEL_SYMBOL, SEL_NAME, SEL_DECIMALS)], at) \
             if shown else []
     except _SnapshotGone:
-        raise BPError("rpc_error", "your RPC stopped serving the block the probe is pinned to") from None
+        raise BPError("rpc_error", PIN_LOST) from None
     found = []
     for i, c in enumerate(shown):
         a = c["address"]
@@ -1256,7 +1336,7 @@ def find_token(chain, query, sources="onchain") -> dict:
             depth = {"status": NOT_MEASURED, "usdValue": None, "usd": NOT_MEASURED, "blockNumber": str(n), "rungs": [],
                      "reason": why or "no contract code at this block"}
         else:
-            depth = _find_depth(cid, a, d, n)
+            depth = _find_depth(cid, a, d, n, at)
         found.append({"address": a, "chainId": cid, "sources": c["sources"], "symbol": _find_text(sym, FIND_TEXT),
                       "name": _find_text(nam, FIND_TEXT), "decimals": d, "blockNumber": str(n), "hasCode": has,
                       **({"codeError": why} if why else {}), "depth": depth,

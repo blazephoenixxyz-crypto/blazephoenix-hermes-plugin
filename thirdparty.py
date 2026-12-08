@@ -21,7 +21,9 @@ about the user); Proof of Stock gets only the chain name and the token address
 in lowercase. Never a wallet, an amount, a side, an RPC URL or a key. One
 header: a User-Agent naming BlazePhoenix (USER_AGENT), nothing about the user.
 
-Stdlib only.
+Every string a provider chose is shown without what a reader cannot see: the
+characters in bp.FIND_STRIP, the same list as for the text a token chooses.
+Stdlib only, besides that one list from bp.py.
 """
 
 import json
@@ -32,6 +34,12 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+import unicodedata
+
+try:   # bp never imports this module at load (bp._tp() does it on first use): no cycle
+    from . import bp as _bp
+except ImportError:
+    import bp as _bp
 
 LABEL = "Third-party data source"
 NOTE = ("Third-party services are run by their own teams, not by BlazePhoenix. "
@@ -165,7 +173,10 @@ def _is_addr(v):
 
 
 def _str(v):
-    return v if isinstance(v, str) else None
+    """Provider text as shown: controls, format (bidi), surrogates and separators out (bp.FIND_STRIP)."""
+    if not isinstance(v, str):
+        return None
+    return "".join(c for c in v if unicodedata.category(c) not in _bp.FIND_STRIP)
 
 
 def _num(v):
@@ -200,8 +211,6 @@ def _row_for(rows, address):
     Never by symbol: a token that copies a listed symbol must not borrow the
     listed token's NAV.
     """
-    if not isinstance(rows, list):
-        return None
     want = address.lower()
     for row in rows:
         if isinstance(row, dict) and isinstance(row.get("address"), str) \
@@ -245,11 +254,11 @@ def stockguard_nav(chain_id, address, *, fetch=None, timeout_ms=None):
     fetch = fetch or http_get
     timeout_ms = DEFAULT_TIMEOUT_MS if timeout_ms is None else timeout_ms
     board = _fetch_json(fetch, STOCKGUARD_BOARD, timeout_ms)
-    if board is None:
+    if board is None or not isinstance(board.get("rows"), list):   # no rows list: no answer about any token
         return out
     out["providerDisclaimer"] = _str(board.get("disclaimer"))
     out["checkedAt"] = _iso_ms(board.get("generatedAt"))
-    row = _row_for(board.get("rows"), address)
+    row = _row_for(board["rows"], address)
     if row is None:
         out["status"] = "no_nav"
         return out
@@ -382,14 +391,15 @@ def proof_of_stock_issuer(chain_id, address, *, fetch=None, timeout_ms=None):
     imp = body.get("impostor")
     if isinstance(imp, dict):
         kinds = imp.get("kinds")
-        sym = _str(imp.get("imitates_symbol"))
+        claimed = imp.get("imitates_symbol")
+        sym = _str(claimed)   # what is shown; the verdict reads what was sent, so no warning is lost
         strong = isinstance(kinds, list) and any(
             isinstance(k, str) and k in STRONG_KINDS for k in kinds)
-        if strong and sym:
+        if strong and isinstance(claimed, str) and claimed:
             la = imp.get("listed_address")
             out.update(
                 status="impostor",
-                headline=f"Imitates {sym}",
+                headline=f"Imitates {sym}" if sym else "Imitates a listed symbol",   # sym: only hidden characters
                 imitatesSymbol=sym,
                 listedAddress=la.lower() if _is_addr(la) else None,
             )

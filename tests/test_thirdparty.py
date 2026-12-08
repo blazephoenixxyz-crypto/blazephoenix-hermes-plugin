@@ -32,6 +32,16 @@ Mutants (tests/mutants.py, FILE_MUTANTS), each red here:
   TP24 one slot pool for both providers               -> test_in_flight_fetches_are_capped_per_provider
   TP25 listed symbol taken without a type check       -> test_fuzz_hostile_shapes_never_raise
   TP26 impostor kinds iterated without a list check   -> test_fuzz_hostile_shapes_never_raise
+  TP27 provider text shown raw                        -> test_provider_text_is_shown_without_hidden_characters,
+                                                         test_invisible_imitated_symbol_still_warns
+  TP28 format (bidi) characters kept                  -> test_provider_text_is_shown_without_hidden_characters
+  TP29 impostor verdict gated on the cleaned symbol   -> test_invisible_imitated_symbol_still_warns
+  TP33 empty imitated symbol in the headline          -> test_invisible_imitated_symbol_still_warns
+  TP34 every impostor headline without its symbol     -> test_provider_text_is_shown_without_hidden_characters
+  TP30 malformed board read as one with no rows       -> test_malformed_board_is_unavailable
+  TP31 board fields shown before the rows check       -> test_malformed_board_is_unavailable
+  TP32 empty rows list taken as malformed             -> test_board_rows_list_is_an_answer,
+                                                         test_malformed_board_is_unavailable[object]
 """
 import copy
 import hashlib
@@ -304,6 +314,64 @@ def test_tool_errors_are_sealed(monkeypatch):
     assert bad["ok"] is False and bad["code"] == "bad_request"
 
 
+# ---- text a provider chose is shown without what a reader cannot see ------------------------------
+# The expected side is written out by hand: the oracle is not the code under test.
+
+HIDDEN = [
+    ("AAPL‮c", "AAPLc"),                              # right-to-left override (Cf, bidi)
+    ("⁦AAPLc⁩‏", "AAPLc"),                  # isolate and right-to-left mark (Cf, bidi)
+    ("Ap‍ple​ Inc.", "Apple Inc."),              # zero-width joiner and space (Cf)
+    ("﻿AAPLc­", "AAPLc"),                        # byte-order mark, soft hyphen (Cf)
+    ("AAPLc\U000e0041\U000e0042", "AAPLc"),                # tag characters (Cf): text a model reads, nobody sees
+    ("\x1b[31mAAPLc\x1b[0m", "[31mAAPLc[0m"),              # terminal escapes (Cc)
+    ("AA\x00PL\x07c\x7f\x85", "AAPLc"),                    # NUL, BEL, DEL, NEL (Cc)
+    ("line\nbreak\ttab\r", "linebreaktab"),                # line feed, tab, carriage return (Cc)
+    ("AAPL c ", "AAPLc"),                        # line and paragraph separators (Zl, Zp)
+    ("AAPL\ud800c\udfff", "AAPLc"),                        # lone surrogates (Cs), sent as JSON \ud800 escapes
+    ("Société Générale – 日本",
+     "Société Générale – 日本"),   # visible text: kept as sent
+]
+
+
+@pytest.mark.parametrize("raw,shown", HIDDEN, ids=[f"v{i}" for i in range(len(HIDDEN))])
+def test_provider_text_is_shown_without_hidden_characters(monkeypatch, raw, shown):
+    """Every string a provider chose, in both signals and every verdict that shows one, through the tool."""
+    mod = _plugin("bpplugin_tp_text")
+    board = copy.deepcopy(BOARD)
+    board["disclaimer"] = raw
+    board["rows"][0].update(symbol=raw, navUpdatedAt=raw)
+    listed = dict(LISTED, issuer=raw, symbol=raw, name=raw, passport=raw, checked_at=raw)
+    imp = copy.deepcopy(IMPOSTOR)
+    imp["impostor"]["imitates_symbol"] = raw
+    imp.update(name=raw, passport=raw, checked_at=raw)
+    monkeypatch.setattr(mod.bp._tp(), "http_get", Provider(serve(sg=board, pos=listed)))
+    out = json.loads(mod.third_party_signals({"chain": "base", "address": AAPL}))["result"]
+    monkeypatch.setattr(mod.bp._tp(), "http_get", Provider(serve(sg=board, pos=imp)))
+    fake = json.loads(mod.third_party_signals({"chain": "base", "address": FAKE}))["result"]
+    sg, pos = out["stockguard"], out["proofofstock"]
+    assert sg["status"] == "ok" and pos["status"] == "listed"
+    assert (sg["providerDisclaimer"], sg["symbol"], sg["navUpdatedAt"]) == (shown,) * 3
+    assert (pos["issuer"], pos["symbol"], pos["name"], pos["passport"], pos["checkedAt"]) == (shown,) * 5
+    assert pos["headline"] == f"Issuer-listed · {shown} · Coinbase"
+    imp_out = fake["proofofstock"]
+    assert imp_out["status"] == "impostor" and imp_out["listedAddress"] == AAPL.lower()
+    assert (imp_out["imitatesSymbol"], imp_out["name"], imp_out["passport"], imp_out["checkedAt"]) == (shown,) * 4
+    assert imp_out["headline"] == f"Imitates {shown}"
+    assert fake["stockguard"]["providerDisclaimer"] == shown
+
+
+def test_invisible_imitated_symbol_still_warns():
+    """A strong imitation claim whose symbol is only hidden characters stays an impostor verdict: the
+    verdict reads what the provider sent and only what is shown is cleaned, so no warning is lost."""
+    imp = copy.deepcopy(IMPOSTOR)
+    imp["impostor"]["imitates_symbol"] = "‮​"
+    out = tp.proof_of_stock_issuer(8453, FAKE, fetch=Provider(serve(pos=imp)))
+    assert (out["status"], out["imitatesSymbol"], out["listedAddress"]) == ("impostor", "", AAPL.lower())
+    assert out["headline"] == "Imitates a listed symbol"   # never "Imitates " with nothing after it
+    imp["impostor"]["imitates_symbol"] = ""
+    assert tp.proof_of_stock_issuer(8453, FAKE, fetch=Provider(serve(pos=imp)))["status"] == "not_listed"
+
+
 # ---- ranges and vectors ---------------------------------------------------------------------------
 
 @pytest.mark.parametrize("premium", [-27, 0, 29, None])
@@ -312,6 +380,37 @@ def test_premium_is_the_providers_own_figure(premium):
     board["rows"][0]["premiumBps"] = premium
     out = tp.stockguard_nav(8453, AAPL, fetch=Provider(serve(sg=board)))
     assert out["status"] == "ok" and out["premiumBps"] == premium
+
+
+_NO_ROWS = object()
+
+
+@pytest.mark.parametrize("rows", [_NO_ROWS, None, {}, {"0": BOARD["rows"][0]}, "rows", 42, True, 1.5],
+                         ids=["absent", "null", "empty-object", "object", "string", "int", "bool", "float"])
+def test_malformed_board_is_unavailable(rows):
+    """A board without a rows list is a provider failure, not an answer about this token:
+    "unavailable" with nothing of the board shown, as the SDK (rows checked before any field is read)."""
+    board = copy.deepcopy(BOARD)
+    if rows is _NO_ROWS:
+        del board["rows"]
+    else:
+        board["rows"] = rows
+    out = tp.stockguard_nav(8453, AAPL, fetch=Provider(serve(sg=board)))
+    assert out == tp._nav_signal()
+    assert out["status"] == "unavailable" and (out["providerDisclaimer"], out["checkedAt"]) == (None, None)
+
+
+@pytest.mark.parametrize("rows,status", [
+    ([], "no_nav"),                                          # a list with no row for this token: an answer
+    ([None, 7, "x", [], {}, {"address": 7}], "no_nav"),
+    ([None, 7, "x", {"address": FAKE}, BOARD["rows"][0]], "ok"),
+])
+def test_board_rows_list_is_an_answer(rows, status):
+    board = copy.deepcopy(BOARD)
+    board["rows"] = copy.deepcopy(rows)
+    out = tp.stockguard_nav(8453, AAPL, fetch=Provider(serve(sg=board)))
+    assert out["status"] == status
+    assert out["providerDisclaimer"] == BOARD["disclaimer"] and out["checkedAt"] is not None
 
 
 def test_round_half_away_from_zero():

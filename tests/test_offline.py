@@ -6,6 +6,7 @@ import copy
 import json
 import pathlib
 import random
+import re
 import sys
 import time
 
@@ -208,6 +209,20 @@ def test_caller_intent_mismatch_is_refused(kw):
     refused(**kw)
 
 
+ZERO = "0x" + "00" * 20
+
+
+def test_zero_recipient_is_refused_even_when_asked():  # mutant: M200, red on a5092b2
+    """A swap paying the zero address burns the output: refused locally, not left to the hosted prepare."""
+    data = "0x" + bp.SEL_SWAP + bp._enc(bp.SWAP_IN, [PV["route"], AMT, MIN, ZERO, int(REQ["deadline"])]).hex()
+    with pytest.raises(bp.BPError) as e:
+        verify({**FX["tx"], "data": data}, recipient=ZERO)
+    assert e.value.code == "calldata_mismatch" and "zero address" in str(e.value)
+    one = "0x" + "00" * 19 + "01"   # boundary: the lowest non-zero address is only a recipient check
+    data1 = "0x" + bp.SEL_SWAP + bp._enc(bp.SWAP_IN, [PV["route"], AMT, MIN, one, int(REQ["deadline"])]).hex()
+    assert verify({**FX["tx"], "data": data1}, recipient=one)["recipient"] == one
+
+
 def test_min_out_boundary():  # range: exactly the encoded minimum passes, one above refuses
     assert verify(min_out=MIN)["ok"]
     refused(min_out=MIN + 1)
@@ -222,6 +237,139 @@ def test_zero_min_is_never_accepted():  # mutant: M13
 def test_other_selector_is_refused():
     with pytest.raises(bp.BPError):
         verify({**FX["tx"], "data": "0x095ea7b3" + FX["tx"]["data"][10:]})
+
+
+# ---- the Router's V4 hook gate (RouterE(9)) -----------------------------------------------------
+# The oracle is the bp-dex source, vendored line by line in tests/fixtures/router-hook-gate.json
+# (pinned to bp-dex main by tests/test_dex_parity.py), never bp.py itself.
+
+GATE = json.loads((ROOT / "tests/fixtures/router-hook-gate.json").read_text())
+CORE = [t for _, t in GATE["files"]["src/BlazePhoenixCore.sol"]]
+ROUTER = [t for _, t in GATE["files"]["src/BlazePhoenixRouter.sol"]]
+DELTA_BITS = (1 << 3) | (1 << 2)
+
+
+def _sol_int(pattern):
+    """The one integer a vendored Core line carries."""
+    (m,) = [m for m in (re.fullmatch(pattern, t) for t in CORE) if m]
+    return int(m.group(1), 0)
+
+
+SOL_THETA = _sol_int(r"uint256 internal constant THETA_ATTR = (0x[0-9A-Fa-f]+);")
+SOL_RES, SOL_POOL, SOL_SING = (_sol_int(rf"uint8 internal constant {n} = (0x[0-9A-Fa-f]+);")
+                               for n in ("A_RESERVES", "A_CONC_POOL", "A_CONC_SING"))
+SOL_EXT = _sol_int(r"uint8 internal constant KIND_EXTERNAL = (\d+);")
+
+
+def _router_runs_v4(theta, kind):
+    """Router._execScaled, from the vendored lines: reserves first, then pool-concentrated or external, then the singleton."""
+    def has(mask):
+        return ((theta >> (kind << 2)) & 0xF) & mask == mask
+    return not has(SOL_RES) and not (has(SOL_POOL) or kind == SOL_EXT) and has(SOL_SING)
+
+
+def _hook(bits):
+    """A hook address whose low 14 bits are `bits`; the high bits are arbitrary, as a CREATE2 miner leaves them."""
+    return "0x" + format((0xA11CE << 140) | bits, "040x")
+
+
+def _hooked(hook, kind, hops=1, at=(-1, -1)):
+    """The fixture route (1 hop, 5 legs) with the leg at (hop, leg) index `at` (default: the LAST leg of the LAST hop)
+    set to `hook` and `kind`; with hops=2 the hop is split through a middle token."""
+    route = copy.deepcopy(PV["route"])
+    if hops == 2:
+        mid = "0x" + "11" * 20
+        first, second = copy.deepcopy(route[0][0]), copy.deepcopy(route[0][0])
+        first[1], second[0] = mid, mid
+        route[0] = [first, second]
+    leg = route[0][at[0]][4][at[1]]
+    leg[1], leg[2] = hook, kind
+    data = "0x" + bp.SEL_SWAP + bp._enc(bp.SWAP_IN, [route, AMT, MIN, RCP, int(REQ["deadline"])]).hex()
+    return {**FX["tx"], "data": data}, route
+
+
+def test_hook_gate_copy_equals_the_router_source():  # mutants: M244 (delta mask), M247 (one table nibble)
+    assert bp.THETA_ATTR == SOL_THETA
+    assert (bp.A_RESERVES, bp.A_CONC_POOL, bp.A_CONC_SING, bp.KIND_EXTERNAL) == (SOL_RES, SOL_POOL, SOL_SING, SOL_EXT)
+    (m,) = [m for m in (re.fullmatch(r"uint256 deltaFlags = \(1 << (\d+)\) \| \(1 << (\d+)\);", t) for t in CORE) if m]
+    assert bp.HOOK_DELTA_FLAGS == (1 << int(m.group(1))) | (1 << int(m.group(2)))
+    # Core masks the hook to its low 14 bits first; bp.py drops that mask, exact only while the flags sit inside it.
+    assert bp.HOOK_DELTA_FLAGS & ~_sol_int(r"uint256 bits = uint160\(hook\) & (0x[0-9A-Fa-f]+);") == 0
+    assert bp.HOOK_SWAP_FLAGS == _sol_int(r"return \(uint160\(hook\) & (0x[0-9A-Fa-f]+)\) != 0;")
+    # The shapes bp.py copies: 4 bits per kind, an all-bits kindHas, the dispatch of _execScaled, the gate itself.
+    assert "return uint8((THETA_ATTR >> (uint256(kind) << 2)) & 0xF);" in CORE
+    assert "return (thetaOf(kind) & mask) == mask;" in CORE
+    assert ROUTER[1:9] == [
+        "uint8 k = leg.kind;",
+        "if (BPC.kindHas(k, BPC.A_RESERVES)) {",
+        "} else if (BPC.kindHas(k, BPC.A_CONC_POOL) || k == BPC.KIND_EXTERNAL) {",
+        "} else if (BPC.kindHas(k, BPC.A_CONC_SING)) {",
+        "(declared, took) = _execV4Amt(leg, tokenIn, amt);",
+        "if (leg.hooks != address(0)) {",
+        "if (BPC.hookAltersDeltas(leg.hooks)) revert RouterE(9);",
+        "if (BPC.hookRunsInSwap(leg.hooks) && hub.hookPaused(leg.hooks)) revert RouterE(9);"]
+
+
+@pytest.mark.parametrize("theta", [
+    None,   # today's table: kinds 4 and 8 only
+    # synthetic tables, so each clause of the dispatch decides a kind: 0 singleton only, 2 reserves+singleton,
+    # 3 pool+singleton, 7 singleton+pair-verifiable, 9 (external) singleton
+    0x4 | (0x5 << 8) | (0x6 << 12) | (0xC << 28) | (0x4 << 36),
+])
+def test_v4_dispatch_matches_the_router(monkeypatch, theta):  # mutants: M242 M247 M248 M249
+    if theta is not None:
+        monkeypatch.setattr(bp, "THETA_ATTR", theta)
+    for kind in range(256):
+        assert bp.runs_v4(kind) == _router_runs_v4(bp.THETA_ATTR, kind), kind
+    if theta is None:
+        assert {k for k in range(256) if bp.runs_v4(k)} == {4, 8}
+    else:
+        assert {k for k in range(256) if bp.runs_v4(k)} == {0, 7}
+
+
+def _where(route, at):
+    """The "hop i leg j" text bp.py writes for the leg at index `at` of `route`."""
+    i = at[0] % len(route[0])
+    return f"hop {i} leg {at[1] % len(route[0][i][4])}"
+
+
+# at=(0, 0) with hops=2 puts the hook on the first leg of the first hop: the Router gates every leg of every hop
+# (_execScaled), so a gate that reads only the last leg (M253) or only the last hop (M254) lets it through.
+@pytest.mark.parametrize("at", [(-1, -1), (0, 0)], ids=["last-leg-last-hop", "hop0-leg0"])
+@pytest.mark.parametrize("hops", [1, 2])
+@pytest.mark.parametrize("kind", [4, 8])
+@pytest.mark.parametrize("bits", [1 << 2, 1 << 3, DELTA_BITS, (1 << 2) | (1 << 7) | (1 << 6)])
+def test_v4_hook_that_returns_deltas_is_refused(bits, kind, hops, at):  # mutants: M240 M243 M244 M247 M253 M254
+    tx, route = _hooked(_hook(bits), kind, hops, at)
+    for node_route in (route, None):   # quote (the node's route) and verify_calldata (no route)
+        msg = refused(tx, route=node_route)
+        assert "RouterE(9)" in msg and _hook(bits) in msg and _where(route, at) + ": V4 hook" in msg
+
+
+@pytest.mark.parametrize("kind", [0, 1, 5, 6, 9])
+def test_delta_hook_on_a_leg_the_router_does_not_send_to_v4_passes(kind):  # mutant: M241 (gate on every kind)
+    tx, route = _hooked(_hook(DELTA_BITS), kind)
+    out = verify(tx, route=route)
+    assert out["ok"] and out["notChecked"] == []
+
+
+@pytest.mark.parametrize("at", [(-1, -1), (0, 0)], ids=["last-leg-last-hop", "hop0-leg0"])
+@pytest.mark.parametrize("hops", [1, 2])
+@pytest.mark.parametrize("bits", [1 << 7, 1 << 6, (1 << 7) | (1 << 6) | 0x3F33])
+def test_v4_hook_that_runs_in_the_swap_is_listed_as_not_checked(bits, hops, at):  # mutants: M245 (never listed) M253 M254
+    tx, route = _hooked(_hook(bits), 8, hops, at)
+    out = verify(tx, route=None)
+    assert out["ok"] and len(out["notChecked"]) == 1
+    assert _hook(bits) in out["notChecked"][0] and "Hub" in out["notChecked"][0]
+    assert _where(route, at) + " runs V4 hook" in out["notChecked"][0]
+
+
+@pytest.mark.parametrize("hook", [_hook(0x10), _hook(0x3F33), _hook(0), "0x" + "00" * 20])
+def test_v4_hook_outside_the_swap_passes_with_nothing_unchecked(hook):  # mutant: M246 (listed always)
+    tx, route = _hooked(hook, 4)
+    out = verify(tx, route=route)
+    assert out["ok"] and out["notChecked"] == []
+    assert "no V4 hook that can return swap deltas (hook address bits)" in out["checked"]
 
 
 # ---- Phoenix Check ----------------------------------------------------------------------------
@@ -271,6 +419,49 @@ def test_missing_rpc_fails_closed(monkeypatch):
     with pytest.raises(bp.BPError) as e:
         bp.quote("optimism", "WETH", "USDC", "1000")
     assert e.value.code == "rpc_required"
+
+
+# Plain http:// only to a node on this machine: anywhere else the key in the URL and every eth_call
+# result would cross the network in the clear (same rule as @blazephoenix/sdk isAllowedRpcUrl).
+# Mutants: M193, M194, M195, red on a5092b2; M196 (https:// with no host). The SDK's WHATWG URL reads
+# "https:///KEY123456" as host "key123456" and accepts it; urlsplit finds no host, so it is refused here (fails closed).
+RPC_REFUSED = [
+    "http://rpc.example/KEY123456",
+    "HTTP://rpc.example/KEY123456",
+    "http://localhost.evil.example/KEY123456",
+    "http://127.0.0.1@evil.example/KEY123456",
+    "http://127.0.0.2:8545",
+    "http://0.0.0.0:8545",
+    "http://[::2]:8545",
+    "http://[::1",
+    "ftp://rpc.example/KEY123456",
+    "javascript:alert(1)",
+    "rpc.example/KEY123456",
+    "https://",
+    "https:///KEY123456",
+]
+RPC_ACCEPTED = [
+    "https://rpc.example/KEY123456",
+    "  https://rpc.example/KEY123456  ",
+    "http://127.0.0.1:8545",
+    "http://localhost:8545",
+    "http://[::1]:8545",
+]
+
+
+@pytest.mark.parametrize("url", RPC_REFUSED)
+def test_rpc_url_refuses_plain_http_to_a_remote_node(monkeypatch, url):
+    monkeypatch.setenv("BLAZEPHOENIX_RPC_OPTIMISM", url)
+    with pytest.raises(bp.BPError) as e:
+        bp.rpc_url(10)
+    assert e.value.code == "rpc_required"
+    assert "KEY123456" not in str(e.value) and "evil" not in str(e.value)   # never echo the URL
+
+
+@pytest.mark.parametrize("url", RPC_ACCEPTED)
+def test_rpc_url_accepts_https_and_a_local_http_node(monkeypatch, url):
+    monkeypatch.setenv("BLAZEPHOENIX_RPC_OPTIMISM", url)
+    assert bp.rpc_url(10) == url.strip()
 
 
 def test_network_errors_never_echo_the_rpc_url(monkeypatch):
@@ -329,14 +520,14 @@ def test_json_rpc_errors_never_echo_the_rpc_key_in_any_written_form(monkeypatch,
     assert gone.lower() not in str(e.value).lower()
 
 
-def test_scrub_vectors_shared_with_the_mcp_server():
-    """tests/fixtures/scrub-vectors.json holds the same bytes as the MCP server's copy
-    (scripts/fixtures/scrub-vectors.json): both redactors must give every expected answer."""
+def test_scrub_vectors_shared_with_the_mcp_server():  # mutants: M80, M210, M211, M212, red on a5092b2
+    """tests/fixtures/scrub-vectors.json: every expected answer, written by hand, must come out of the
+    redactor. The bytes are pinned so a copy in another BlazePhoenix redactor can be compared."""
     raw = (ROOT / "tests/fixtures/scrub-vectors.json").read_bytes()
     assert __import__("hashlib").sha256(raw).hexdigest() == \
-        "a9c93336dee2cdeb43e42441a26fd7d2c2d8e1a74ea9062baa75d63186d03d5a"   # pinned in both repos
+        "80b933df82b76f5ddc07f17acfcbee3a134d423f5c792693596dcecfa01f903c"   # pinned for every copy
     vec = json.loads(raw)
-    assert (vec["short"], vec["mark"]) == (bp._SHORT, "[redacted]") and len(vec["cases"]) == 49
+    assert (vec["short"], vec["mark"]) == (bp._SHORT, "[redacted]") and len(vec["cases"]) == 55
     got = [(c["name"], (bp._redact if c["layer"] == "redact" else bp.seal)(c["text"], c["secrets"]))
            for c in vec["cases"]]
     assert got == [(c["name"], c["expect"]) for c in vec["cases"]]
@@ -651,6 +842,31 @@ def test_quote_returns_verified_tx_when_node_says_executable(monkeypatch, hosted
     assert "txError" not in out
 
 
+HOSTED_EXTRA = {"gas": "0x1", "gasLimit": "0x1", "gasPrice": "0x" + "ff" * 16, "maxFeePerGas": "0x" + "ff" * 16,
+                "maxPriorityFeePerGas": "0x" + "ff" * 16, "nonce": "0x0", "from": "0x" + "11" * 20, "type": "0x0",
+                "accessList": [{"address": "0x" + "22" * 20, "storageKeys": []}], "chainId": 1}
+
+
+def test_quote_returns_only_the_verified_tx_fields(monkeypatch):  # mutants: M201, M202, red on a5092b2
+    """The hosted decode may add gas, fee, nonce, sender or chain fields that verify_swap never reads:
+    none of them reaches the unsigned tx or the approval. Gas and fees are your wallet's to set."""
+    tx = {**FX["tx"], **HOSTED_EXTRA}
+    pv = copy.deepcopy(PV)
+    pv["canExecute"] = True
+    dec = {"ok": True, "checks": {"verdict": "ok"}, "tx": tx,
+           "approval": {**FX["approval"], "gas": "0x1", "maxFeePerGas": "0x" + "ff" * 16}}
+    monkeypatch.setenv("BLAZEPHOENIX_RPC_BASE", "https://node.invalid")
+    monkeypatch.setattr(bp, "rpc", _node)
+    monkeypatch.setattr(bp, "read_exact", lambda *a, **k: None)   # no dry-run: never reach node.invalid
+    monkeypatch.setattr(bp, "_round", lambda *a: (REQ, pv, dec))
+    monkeypatch.setattr(bp.time, "time", lambda: NOW)
+    out = bp.quote("base", TIN, TOUT, str(AMT), recipient=RCP, min_out=str(MIN))
+    assert out["verification"]["ok"]
+    assert out["unsignedTx"] == {"to": FX["tx"]["to"], "data": FX["tx"]["data"], "value": FX["tx"]["value"],
+                                 "chainId": 8453}
+    assert out["approval"] == FX["approval"]
+
+
 def test_quote_returns_the_suffixed_tx_byte_for_byte(monkeypatch):  # mutant: M116 (stripped in place)
     """The unsigned tx is the one verified, Builder Code suffix included."""
     out = _quote(monkeypatch, can_execute=True, min_out=str(MIN), hosted_verdict="ok", server="honest", tx=TAGGED)
@@ -667,7 +883,7 @@ def _pv(net_out, can=True):
     return {"netOut": net_out, "canExecute": can}
 
 
-def test_execution_check_rules():  # mutants: M100 (danger line), M101 (caution off), M102 (revert ok)
+def test_execution_check_rules():  # mutants: M100 (danger line), M101 (caution off), M102 (revert ok), M220, M222
     assert bp.execution_check(_pv(10_000), None, 50)["verdict"] == "not established"
     assert bp.execution_check(_pv(10_000), {"reverted": True}, 50)["verdict"] == "danger"
     assert bp.execution_check(_pv(10_000, can=False), {"reverted": True}, 50)["verdict"] == "blocked"
@@ -675,7 +891,7 @@ def test_execution_check_rules():  # mutants: M100 (danger line), M101 (caution 
     assert (ok["verdict"], ok["gapBps"]) == ("ok", 50)                 # exactly the tolerance
     assert bp.execution_check(_pv(10_051), _x(10_000), 50)["verdict"] == "caution"
     assert bp.execution_check(_pv(9_949), _x(10_000), 50)["verdict"] == "caution"
-    assert bp.execution_check(_pv(12_000), _x(10_000), 50)["verdict"] == "caution"   # 2000 = the line
+    assert bp.execution_check(_pv(12_000), _x(10_000), 50)["verdict"] == "danger"    # 2000 = the line, inclusive
     over = bp.execution_check(_pv(12_001), _x(10_000), 50)
     assert (over["verdict"], over["gapBps"]) == ("danger", 2001)
 
@@ -689,6 +905,21 @@ def test_execution_check_gap_truncates_toward_zero():  # mutant: M103 (floor div
 def test_execution_check_other_path_says_so():
     g = bp.execution_check(_pv(10_000), _x(10_000, same=False), 50)
     assert g["samePath"] is False and "different path" in g["note"]
+
+
+EXEC_VECTORS = json.loads((ROOT / "tests/fixtures/exec-check-vectors.json").read_text())
+
+
+@pytest.mark.parametrize("c", EXEC_VECTORS["cases"], ids=[c["why"] for c in EXEC_VECTORS["cases"]])
+def test_execution_check_matches_the_sdk_vectors(c):  # mutants: M220, M221, M222, red on a5092b2
+    """Same verdict, reported gap and note as @blazephoenix/sdk executionCheck: the expected values in
+    the fixture were produced by the SDK (4b47e46), not by this plugin. The hard line is inclusive and
+    the thresholds compare the unrounded gap; only the reported gapBps is truncated toward zero."""
+    assert bp.HARD_IMPACT_BPS == EXEC_VECTORS["hardImpactBps"]
+    x = {"reverted": True} if c["net"] is None else _x(int(c["net"]), same=c["samePath"])
+    got = bp.execution_check(_pv(int(c["pvNetOut"]), can=c["canExecute"]), x, c["tol"])
+    assert (got["verdict"], got.get("gapBps"), got["note"]) == (
+        c["expect"]["verdict"], c["expect"]["gapBps"], c["expect"]["note"])
 
 
 def test_same_path_compares_pools_not_amounts():  # mutant: M104 (path check always true)

@@ -23,7 +23,8 @@ jobs:
       # independent references of the differential tests; the `agent` host module is stubbed in tests/conftest.py).
       - run: python -m pip install -r tests/requirements.txt
       # A skipped offline test is a hole, not a pass: fail if anything is skipped.
-      - run: |
+      - shell: bash   # bash -eo pipefail: without it `pytest | tee` hides a pytest failure behind tee's exit 0
+        run: |
           python -m pytest tests/test_offline.py tests/test_find.py tests/test_thirdparty.py -q -rs | tee pytest.out
           ! grep -Eq "[0-9]+ skipped" pytest.out
 
@@ -40,3 +41,22 @@ jobs:
       - run: python -m pip install -r tests/requirements.txt
       # Fails if any mutant outside KNOWN_ALIVE survives (see tests/mutants.py).
       - run: python tests/mutants.py
+
+  # bp.py copies the Router's V4 hook gate from bp-dex: red when bp-dex main no longer has the vendored lines.
+  dex-parity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14.10"
+      - run: python -m pip install -r tests/requirements.txt
+      - env:
+          BLAZEPHOENIX_DEX_SRC: https://raw.githubusercontent.com/blazephoenixxyz-crypto/Blaze-Phoenix-Dex/main
+        shell: bash   # bash -eo pipefail, see the offline job
+        run: |
+          python -m pytest tests/test_dex_parity.py -q -rs | tee pytest.out
+          ! grep -Eq "[0-9]+ skipped" pytest.out
