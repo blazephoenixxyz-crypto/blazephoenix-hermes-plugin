@@ -327,6 +327,16 @@ FILE_MUTANTS = {
         '        symbol=_str(body.get("symbol")),\n', '        symbol=body.get("symbol"),\n')],
     "TP26 impostor kinds iterated without a list check": [("thirdparty.py",
         "        strong = isinstance(kinds, list) and any(", "        strong = any(")],
+    "TP27 provider text shown raw": [("thirdparty.py",
+        '    return "".join(c for c in v if unicodedata.category(c) not in _bp.FIND_STRIP)\n', "    return v\n")],
+    "TP28 format (bidi) characters kept in provider text": [("thirdparty.py",
+        "not in _bp.FIND_STRIP)", 'not in ("Cc", "Cs", "Zl", "Zp"))')],
+    "TP29 impostor verdict gated on the cleaned symbol": [("thirdparty.py",
+        "        if strong and isinstance(claimed, str) and claimed:\n", "        if strong and sym:\n")],
+    "TP33 empty imitated symbol in the headline": [("thirdparty.py",
+        'headline=f"Imitates {sym}" if sym else', 'headline=f"Imitates {sym}" if True else')],
+    "TP34 every impostor headline without its symbol": [("thirdparty.py",
+        'headline=f"Imitates {sym}" if sym else', 'headline=f"Imitates {sym}" if False else')],
 }
 
 # Known survivors: none today, every mutant above is killed. A name listed here would not fail CI.
