@@ -1,0 +1,253 @@
+{
+ "_doc": "Execution check vectors (preview vs dry-run). Expected values were produced by @blazephoenix/sdk executionCheck at 4b47e46 (src/checks.ts), not by this plugin. The same file is meant to pin the SDK side.",
+ "hardImpactBps": 2000,
+ "cases": [
+  {
+   "pvNetOut": "12000",
+   "net": "10000",
+   "tol": 50,
+   "canExecute": true,
+   "samePath": true,
+   "why": "hard line exactly (2000 bps): inclusive",
+   "expect": {
+    "verdict": "danger",
+    "gapBps": 2000,
+    "note": "The preview promises more than the dry-run pays: the minimum is set from the dry-run, so the swap reverts rather than under-deliver."
+   }
+  },
+  {
+   "pvNetOut": "11999",
+   "net": "10000",
+   "tol": 50,
+   "canExecute": true,
+   "samePath": true,
+   "why": "one unit below the hard line",
+   "expect": {
+    "verdict": "caution",
+    "gapBps": 1999,
+    "note": "The preview promises more than the dry-run pays: the minimum is set from the dry-run, so the swap reverts rather than under-deliver."
+   }
+  },
+  {
+   "pvNetOut": "12001",
+   "net": "10000",
+   "tol": 50,
+   "canExecute": true,
+   "samePath": true,
+   "why": "one unit above the hard line",
+   "expect": {
+    "verdict": "danger",
+    "gapBps": 2001,
+    "note": "The preview promises more than the dry-run pays: the minimum is set from the dry-run, so the swap reverts rather than under-deliver."
+   }
+  },
+  {
+   "pvNetOut": "20101",
+   "net": "20000",
+   "tol": 50,
+   "canExecute": true,
+   "samePath": true,
+   "why": "50.5 bps above a 50 bps tolerance: truncation must not hide it",
+   "expect": {
+    "verdict": "caution",
+    "gapBps": 50,
+    "note": "The preview promises more than the dry-run pays: the minimum is set from the dry-run, so the swap reverts rather than under-deliver."
+   }
+  },
+  {
+   "pvNetOut": "20100",
+   "net": "20000",
+   "tol": 50,
+   "canExecute": true,
+   "samePath": true,
+   "why": "exactly the tolerance: ok",
+   "expect": {
+    "verdict": "ok",
+    "gapBps": 50,
+    "note": "The preview and the dry-run agree within your slippage."
+   }
+  },
+  {
+   "pvNetOut": "20099",
+   "net": "20000",
+   "tol": 50,
+   "canExecute": true,
+   "samePath": true,
+   "why": "below the tolerance",
+   "expect": {
+    "verdict": "ok",
+    "gapBps": 49,
+    "note": "The preview and the dry-run agree within your slippage."
+   }
+  },
+  {
+   "pvNetOut": "19899",
+   "net": "20000",
+   "tol": 50,
+   "canExecute": true,
+   "samePath": true,
+   "why": "-50.5 bps: below the tolerance by half a bp",
+   "expect": {
+    "verdict": "caution",
+    "gapBps": -50,
+    "note": "The fast preview is conservative here (thin concentrated venue): execution pays more than it shows. The quote and the minimum use the dry-run."
+   }
+  },
+  {
+   "pvNetOut": "19900",
+   "net": "20000",
+   "tol": 50,
+   "canExecute": true,
+   "samePath": true,
+   "why": "-50 bps exactly: ok",
+   "expect": {
+    "verdict": "ok",
+    "gapBps": -50,
+    "note": "The preview and the dry-run agree within your slippage."
+   }
+  },
+  {
+   "pvNetOut": "10000",
+   "net": "10000",
+   "tol": 0,
+   "canExecute": true,
+   "samePath": true,
+   "why": "no gap, zero tolerance",
+   "expect": {
+    "verdict": "ok",
+    "gapBps": 0,
+    "note": "The preview and the dry-run agree within your slippage."
+   }
+  },
+  {
+   "pvNetOut": "100000001",
+   "net": "100000000",
+   "tol": 0,
+   "canExecute": true,
+   "samePath": true,
+   "why": "0.0001 bps above with zero tolerance: reported 0, still caution",
+   "expect": {
+    "verdict": "caution",
+    "gapBps": 0,
+    "note": "The preview promises more than the dry-run pays: the minimum is set from the dry-run, so the swap reverts rather than under-deliver."
+   }
+  },
+  {
+   "pvNetOut": "99999999",
+   "net": "100000000",
+   "tol": 0,
+   "canExecute": true,
+   "samePath": true,
+   "why": "0.0001 bps below with zero tolerance: reported 0, still caution",
+   "expect": {
+    "verdict": "caution",
+    "gapBps": 0,
+    "note": "The fast preview is conservative here (thin concentrated venue): execution pays more than it shows. The quote and the minimum use the dry-run."
+   }
+  },
+  {
+   "pvNetOut": "8000",
+   "net": "10000",
+   "tol": 50,
+   "canExecute": true,
+   "samePath": true,
+   "why": "-2000 bps: the hard line is one-sided",
+   "expect": {
+    "verdict": "caution",
+    "gapBps": -2000,
+    "note": "The fast preview is conservative here (thin concentrated venue): execution pays more than it shows. The quote and the minimum use the dry-run."
+   }
+  },
+  {
+   "pvNetOut": "2",
+   "net": "1",
+   "tol": 50,
+   "canExecute": true,
+   "samePath": true,
+   "why": "dust: 10000 bps above",
+   "expect": {
+    "verdict": "danger",
+    "gapBps": 10000,
+    "note": "The preview promises more than the dry-run pays: the minimum is set from the dry-run, so the swap reverts rather than under-deliver."
+   }
+  },
+  {
+   "pvNetOut": "340282366920938463463374607431768211456",
+   "net": "170141183460469231731687303715884105728",
+   "tol": 50,
+   "canExecute": true,
+   "samePath": true,
+   "why": "uint128-scale amounts: 10000 bps",
+   "expect": {
+    "verdict": "danger",
+    "gapBps": 10000,
+    "note": "The preview promises more than the dry-run pays: the minimum is set from the dry-run, so the swap reverts rather than under-deliver."
+   }
+  },
+  {
+   "pvNetOut": "127605887595351923798765477786913079296",
+   "net": "106338239662793269832304564822427566080",
+   "tol": 50,
+   "canExecute": true,
+   "samePath": true,
+   "why": "uint128-scale amounts: exactly the hard line",
+   "expect": {
+    "verdict": "danger",
+    "gapBps": 2000,
+    "note": "The preview promises more than the dry-run pays: the minimum is set from the dry-run, so the swap reverts rather than under-deliver."
+   }
+  },
+  {
+   "pvNetOut": "127605887595351923798765477786913079295",
+   "net": "106338239662793269832304564822427566080",
+   "tol": 50,
+   "canExecute": true,
+   "samePath": true,
+   "why": "uint128-scale amounts: one unit below the hard line",
+   "expect": {
+    "verdict": "caution",
+    "gapBps": 1999,
+    "note": "The preview promises more than the dry-run pays: the minimum is set from the dry-run, so the swap reverts rather than under-deliver."
+   }
+  },
+  {
+   "pvNetOut": "20101",
+   "net": "20000",
+   "tol": 50,
+   "canExecute": true,
+   "samePath": false,
+   "why": "different path: note suffix",
+   "expect": {
+    "verdict": "caution",
+    "gapBps": 50,
+    "note": "The preview promises more than the dry-run pays: the minimum is set from the dry-run, so the swap reverts rather than under-deliver. The dry-run priced a different path; the minimum stays on the preview."
+   }
+  },
+  {
+   "pvNetOut": "1000",
+   "net": null,
+   "tol": 50,
+   "canExecute": true,
+   "samePath": true,
+   "why": "dry-run reverted, preview executes",
+   "expect": {
+    "verdict": "danger",
+    "gapBps": null,
+    "note": "The dry-run finds no fill for this request while the preview does: do not send."
+   }
+  },
+  {
+   "pvNetOut": "1000",
+   "net": null,
+   "tol": 50,
+   "canExecute": false,
+   "samePath": true,
+   "why": "dry-run reverted, preview blocked",
+   "expect": {
+    "verdict": "blocked",
+    "gapBps": null,
+    "note": "The dry-run finds no fill for this request while the preview does: do not send."
+   }
+  }
+ ]
+}

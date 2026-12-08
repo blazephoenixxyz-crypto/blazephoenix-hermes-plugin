@@ -534,7 +534,7 @@ def read_exact(cid: int, url: str, tin: str, tout: str, amt: int, block: str = "
 
 def execution_check(pv: dict, x, tol: int) -> dict:
     """The preview against the dry-run, as @blazephoenix/sdk executionCheck: no fill in the dry-run
-    while the preview executes, or a preview above it past the hard line, is danger; a gap beyond
+    while the preview executes, or a preview above it at or past the hard line, is danger; a gap beyond
     your slippage is caution."""
     if x is None:
         return {"established": False, "verdict": "not established", "toleranceBps": tol,
@@ -548,11 +548,15 @@ def execution_check(pv: dict, x, tol: int) -> dict:
     d = pv["netOut"] - net
     gap = abs(d) * 10_000 // net * (1 if d >= 0 else -1)   # truncated toward zero, as BigInt division
     out["gapBps"], out["samePath"] = gap, x["samePath"]
-    out["verdict"] = "danger" if gap > HARD_IMPACT_BPS else "caution" if abs(gap) > tol else "ok"
+    # Thresholds compare the unrounded gap by cross-multiplication; only the reported gapBps is truncated.
+    scaled = d * 10_000
+    above, below = scaled > tol * net, scaled < -tol * net
+    at_hard_line = scaled >= HARD_IMPACT_BPS * net   # inclusive, as for the price impact
+    out["verdict"] = "danger" if at_hard_line else "caution" if above or below else "ok"
     out["note"] = ("The preview promises more than the dry-run pays: the minimum is set from the dry-run, so the swap reverts rather than under-deliver."
-                   if gap > tol else
+                   if above else
                    "The fast preview is conservative here (thin concentrated venue): execution pays more than it shows. The quote and the minimum use the dry-run."
-                   if gap < -tol else "The preview and the dry-run agree within your slippage.")
+                   if below else "The preview and the dry-run agree within your slippage.")
     if not x["samePath"]:
         out["note"] += " The dry-run priced a different path; the minimum stays on the preview."
     return out
