@@ -1,5 +1,5 @@
 {
- "_doc": "Shared redaction vectors: identical bytes in @blazephoenix/mcp (scripts/fixtures/scrub-vectors.json) and hermes (tests/fixtures/scrub-vectors.json). layer redact: redact(text, secrets) -> string, or null when the text is withheld. layer seal: seal(text, secrets) -> string, never null.",
+ "_doc": "Redaction vectors (hermes tests/fixtures/scrub-vectors.json), written to be shared byte for byte with the other BlazePhoenix redactors; @blazephoenix/mcp does not carry a copy yet. layer redact: redact(text, secrets) -> string, or null when the text is withheld. layer seal: seal(text, secrets) -> string, never null.",
  "short": 4,
  "mark": "[redacted]",
  "cases": [
@@ -164,6 +164,60 @@
    ],
    "text": "Authorization: Basic dXNlcjk6cGE1NXdvcmQ=",
    "expect": "Authorization: Basic [redacted]"
+  },
+  {
+   "name": "basic auth F5 with + and /",
+   "layer": "redact",
+   "secrets": [
+    "https://user9:pa55w%3Frd%3E%3E@rpc.example.org/"
+   ],
+   "text": "Authorization: Basic dXNlcjk6cGE1NXc/cmQ+Pg==",
+   "expect": "Authorization: Basic [redacted]"
+  },
+  {
+   "name": "basic auth F5 unpadded",
+   "layer": "redact",
+   "secrets": [
+    "https://user9:pa55w%3Frd%3E%3E@rpc.example.org/"
+   ],
+   "text": "Authorization: Basic dXNlcjk6cGE1NXc/cmQ+Pg",
+   "expect": "Authorization: Basic [redacted]"
+  },
+  {
+   "name": "basic auth F5 base64url",
+   "layer": "redact",
+   "secrets": [
+    "https://user9:pa55w%3Frd%3E%3E@rpc.example.org/"
+   ],
+   "text": "Authorization: Basic dXNlcjk6cGE1NXc_cmQ-Pg==",
+   "expect": "Authorization: Basic [redacted]"
+  },
+  {
+   "name": "basic auth F5 base64url unpadded",
+   "layer": "redact",
+   "secrets": [
+    "https://user9:pa55w%3Frd%3E%3E@rpc.example.org/"
+   ],
+   "text": "Authorization: Basic dXNlcjk6cGE1NXc_cmQ-Pg",
+   "expect": "Authorization: Basic [redacted]"
+  },
+  {
+   "name": "basic auth F5 percent-encoded",
+   "layer": "redact",
+   "secrets": [
+    "https://user9:pa55w%3Frd%3E%3E@rpc.example.org/"
+   ],
+   "text": "auth=dXNlcjk6cGE1NXc%2FcmQ%2BPg%3D%3D denied",
+   "expect": "auth=[redacted] denied"
+  },
+  {
+   "name": "basic auth F5 JSON-escaped slash",
+   "layer": "redact",
+   "secrets": [
+    "https://user9:pa55w%3Frd%3E%3E@rpc.example.org/"
+   ],
+   "text": "{\"auth\":\"Basic dXNlcjk6cGE1NXc\\/cmQ+Pg==\"}",
+   "expect": "{\"auth\":\"Basic [redacted]\"}"
   },
   {
    "name": "password alone",

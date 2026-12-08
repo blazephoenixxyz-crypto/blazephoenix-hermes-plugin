@@ -94,7 +94,7 @@ MUTANTS = {
     "M77 percent-encoded form missing": ('lambda a: [urllib.parse.quote(urllib.parse.unquote(a), safe="!\'()*~-._")],', "lambda a: [],"),
     "M78 JSON-escaped form missing": ("lambda a: [j for x in (a, urllib.parse.unquote(a)) for j in _json(x)],", "lambda a: [],"),
     "M79 HTML-escaped form missing": ("lambda a: [_html(x) for x in (a, urllib.parse.unquote(a))],", "lambda a: [],"),
-    "M80 base64 user info missing": ("longs |= {_skel(basic)[0]}", "pass"),
+    "M80 base64 user info missing": ('longs |= _longs(basics + [b.rstrip("=") for b in basics])', "pass"),
     "M81 fragment not removed": ('creds += [p["user"], p["pw"], p["frag"]]', 'creds += [p["user"], p["pw"]]'),
     "M82 raw text compared": ('return c.isspace() or unicodedata.category(c) in ("Cc", "Cf", "Cs") or any(a <= ord(c) <= b for a, b in _IGNORABLE)', "return False"),
     "M83 via revert text not scrubbed": ('clean = _scrub(v["reason"], url)', 'clean = v["reason"]'),
@@ -246,6 +246,10 @@ MUTANTS = {
     "M221 execution tolerance on the truncated gap": ("above, below = scaled > tol * net, scaled < -tol * net",
                                                        "above, below = gap > tol, gap < -tol"),
     "M222 execution hard line on the truncated gap": ("at_hard_line = scaled >= HARD_IMPACT_BPS * net", "at_hard_line = gap > HARD_IMPACT_BPS"),
+    "M210 base64 user info only padded": ('_longs(basics + [b.rstrip("=") for b in basics])', "_longs(basics)"),
+    "M211 base64url user info missing": (", base64.urlsafe_b64encode(raw).decode()]", "]"),
+    "M212 base64 user info outside _FORMS": ('longs |= _longs(basics + [b.rstrip("=") for b in basics])',
+                                             'longs |= {_skel(b)[0] for b in basics + [b.rstrip("=") for b in basics]}'),
 }
 
 # The optional third-party signals (thirdparty.py and the bp.py tool around it): each is red in

@@ -429,8 +429,10 @@ def _redact(text: str, secrets: list) -> str | None:
         segs += [urllib.parse.unquote(s) for s in segs]
         longs |= _longs([url, p["bare"], p["netloc"], p["host"], p["path"], p["query"], *creds, *segs])
         if p["at"]:   # an Authorization: Basic header the node may print back
-            basic = base64.b64encode(f"{urllib.parse.unquote(p['user'])}:{urllib.parse.unquote(p['pw'])}".encode()).decode()
-            longs |= {_skel(basic)[0]}                                                      # F5, as sent
+            raw = f"{urllib.parse.unquote(p['user'])}:{urllib.parse.unquote(p['pw'])}".encode()
+            basics = [base64.b64encode(raw).decode(), base64.urlsafe_b64encode(raw).decode()]
+            # F5: base64 or base64url, padded or not, each in every _FORMS spelling (%-encoded, JSON, HTML)
+            longs |= _longs(basics + [b.rstrip("=") for b in basics])
         shorts |= {s for s in segs if 0 < len(_skel(s)[0]) < _SHORT}
     text = _cut(text, _order(longs))
     for p in sorted(shorts, key=lambda s: (-len(_skel(s)[0]), _skel(s)[0], s)):
