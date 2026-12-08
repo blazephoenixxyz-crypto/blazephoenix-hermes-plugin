@@ -233,6 +233,11 @@ MUTANTS = {
     "M190 dry-run minimum re-sent when higher": ("if verify_min < mn:", "if verify_min != mn:"),
     "M191 dry-run minimum never sent": ("if verify_min < mn:", "if False:"),
     "M192 explicit min_out replaced by the preview-based one": ('if rcp and mn is None and pv["canExecute"]:', 'if rcp and pv["canExecute"]:'),
+    "M200 zero recipient accepted": ("    if int(to, 16) == 0:\n", "    if False:\n"),
+    "M201 hosted tx fields passed on unverified": ('out["unsignedTx"] = {"to": dec["tx"]["to"],', 'out["unsignedTx"] = {**dec["tx"], "to": dec["tx"]["to"],'),
+    "M202 hosted approval fields passed on unverified": (
+        'out["approval"] = {k: ap[k] for k in ("token", "spender", "amount")} if ap is not None else None',
+        'out["approval"] = ap'),
 }
 
 # The optional third-party signals (thirdparty.py and the bp.py tool around it): each is red in
