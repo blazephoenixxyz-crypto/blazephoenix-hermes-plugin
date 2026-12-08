@@ -919,8 +919,9 @@ def _capped(reason: str) -> str:
     return reason[:len(_ERROR_HEAD) + REVERT_TEXT + 1]
 
 
-def _preview(r, tin: str, tout: str) -> tuple:
-    """(preview, None) for a usable previewPlan answer of the leg tin -> tout, else (None, reason). Absent is not zero."""
+def _preview(r, tin: str, tout: str, amt: int) -> tuple:
+    """(preview, None) for a usable previewPlan answer of the leg tin -> tout for amt, else (None, reason).
+    Absent is not zero."""
     ok, ret = r
     if not ok:
         return None, _revert_reason(ret)
@@ -932,6 +933,9 @@ def _preview(r, tin: str, tout: str) -> tuple:
         return None, "empty route"
     if not route_consistent(pv["route"], tin, tout):
         return None, "route does not connect the leg tokens"
+    h0 = pv["route"][0][0]   # @blazephoenix/sdk codec.ts overspends: the first hop, or its legs, above the leg amount
+    if h0[2] > amt or sum(leg[7] for leg in h0[4]) > amt:
+        return None, "route spends more than the leg amount"
     if pv["netOut"] == 0:
         return None, "netOut is 0"
     return pv, None
@@ -952,8 +956,8 @@ def _vias_from(results: list, specs: list) -> tuple:
     vias, k, direct = [], 0, None
     for path, legs in specs:
         pvs = []
-        for a, b, _ in legs:
-            pvs.append(_preview(results[k], a, b))
+        for a, b, amt in legs:
+            pvs.append(_preview(results[k], a, b, amt))
             k += 1
         via = {"path": path, "legs": [{"tokenIn": a, "tokenOut": b, "amountIn": str(amt),
                                        **({"out": str(pv["netOut"])} if pv else {})}

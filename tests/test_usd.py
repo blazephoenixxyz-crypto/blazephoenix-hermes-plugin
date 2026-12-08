@@ -28,9 +28,14 @@ ZERO = "0x" + "00" * 20
 LEG = [ZERO, ZERO, 0, 0, 0, False, False, 0, 0, "0x" + "00" * 32]
 
 
+def _legs(h):
+    n = h[3] if len(h) > 3 else 1
+    return [LEG[:7] + [a] + LEG[8:] for a in n] if isinstance(n, list) else [LEG] * n
+
+
 def preview(net, hops):
-    """hops: (tokenIn, tokenOut, amountIn[, number of legs, default 1])."""
-    route = [[[h[0], h[1], h[2], 0, [LEG] * (h[3] if len(h) > 3 else 1)] for h in hops], 0, 0, 0, 0, 0, 0, False, False]
+    """hops: (tokenIn, tokenOut, amountIn[, number of legs (default 1) or the list of the legs' amountIn])."""
+    route = [[[h[0], h[1], h[2], 0, _legs(h)] for h in hops], 0, 0, 0, 0, 0, 0, False, False]
     pv = [route] + [net if i == 3 else 0 for i in range(10)] + [0, ZERO, True]
     return bp._enc(bp.PREVIEW_OUT, [pv, [[], 0, 0, 0, 0, 0, 0, False, False], False])
 
@@ -371,6 +376,27 @@ def test_route_that_does_not_connect_the_leg_is_not_measured(node, key, hops):  
     assert (r["vias"][bad]["status"], r["vias"][bad]["reason"]) == ("not measured", "route does not connect the leg tokens")
     assert r["usdValue"] == ("3000000" if bad == 0 else "5000000")
     assert r["rpc"]["requests"] == 2 and n.calls == [6, 1 + 3 + 3 * 2]  # pin flip: the 2nd aggregate always reads the reference ladder (usd_reference_sizes) when decimals(token) answers; no via discovered
+
+
+@pytest.mark.parametrize("key", [(T, D, 2 * E18), (T, W, 2 * E18), (W, D, E18)])   # direct, leg 1 and leg 2 of the WETH via
+@pytest.mark.parametrize("shape", ["hop", "legs"])
+@pytest.mark.parametrize("over", [1, 0])   # one wei over the leg amount, and exactly it
+def test_route_that_spends_more_than_the_leg_is_not_measured(node, key, shape, over):  # mutants: M230 M231 M232 M233 M234 M235
+    """Same predicate as @blazephoenix/sdk codec.ts overspends: the first hop's amountIn, or the sum of its legs'
+    amountIn, above the amount the leg was asked for."""
+    a, b, amt = key
+    spend = amt + over
+    hop = (a, b, spend) if shape == "hop" else (a, b, amt, [spend - spend // 3, spend // 3])
+    p = parity_plans()
+    p[key] = (p[key][0], [hop])
+    node(p)
+    r = usd()
+    bad = 0 if key == (T, D, 2 * E18) else 1
+    if over:
+        assert (r["vias"][bad]["status"], r["vias"][bad]["reason"]) == ("not measured", "route spends more than the leg amount")
+        assert r["usdValue"] == ("3000000" if bad == 0 else "5000000")
+    else:
+        assert [v["status"] for v in r["vias"]] == ["measured", "measured"]
 
 
 def test_disconnected_direct_route_discovers_nothing(node):  # mutant: M57

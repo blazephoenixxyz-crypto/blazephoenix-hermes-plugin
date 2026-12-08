@@ -233,6 +233,14 @@ MUTANTS = {
     "M190 dry-run minimum re-sent when higher": ("if verify_min < mn:", "if verify_min != mn:"),
     "M191 dry-run minimum never sent": ("if verify_min < mn:", "if False:"),
     "M192 explicit min_out replaced by the preview-based one": ('if rcp and mn is None and pv["canExecute"]:', 'if rcp and pv["canExecute"]:'),
+    # a previewPlan route that spends more than the leg amount is not measured (@blazephoenix/sdk codec.ts overspends)
+    "M230 USD leg overspend not checked": ("if h0[2] > amt or sum(leg[7] for leg in h0[4]) > amt:", "if False:"),
+    "M231 USD leg overspend on the first hop only": ("h0[2] > amt or sum(leg[7] for leg in h0[4]) > amt:", "h0[2] > amt:"),
+    "M232 USD leg overspend on the legs' sum only": ("if h0[2] > amt or sum(", "if sum("),
+    "M233 USD first hop spending exactly the leg amount refused": ("h0[2] > amt or", "h0[2] >= amt or"),
+    "M234 USD legs summing to exactly the leg amount refused": ("for leg in h0[4]) > amt:", "for leg in h0[4]) >= amt:"),
+    "M235 USD every via leg checked against the first leg's amount": ("pvs.append(_preview(results[k], a, b, amt))",
+                                                                       "pvs.append(_preview(results[k], a, b, legs[0][2]))"),
 }
 
 # The optional third-party signals (thirdparty.py and the bp.py tool around it): each is red in
