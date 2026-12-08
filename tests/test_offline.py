@@ -273,6 +273,49 @@ def test_missing_rpc_fails_closed(monkeypatch):
     assert e.value.code == "rpc_required"
 
 
+# Plain http:// only to a node on this machine: anywhere else the key in the URL and every eth_call
+# result would cross the network in the clear (same rule as @blazephoenix/sdk isAllowedRpcUrl).
+# Mutants: M193, M194, M195, red on a5092b2; M196 (https:// with no host). The SDK's WHATWG URL reads
+# "https:///KEY123456" as host "key123456" and accepts it; urlsplit finds no host, so it is refused here (fails closed).
+RPC_REFUSED = [
+    "http://rpc.example/KEY123456",
+    "HTTP://rpc.example/KEY123456",
+    "http://localhost.evil.example/KEY123456",
+    "http://127.0.0.1@evil.example/KEY123456",
+    "http://127.0.0.2:8545",
+    "http://0.0.0.0:8545",
+    "http://[::2]:8545",
+    "http://[::1",
+    "ftp://rpc.example/KEY123456",
+    "javascript:alert(1)",
+    "rpc.example/KEY123456",
+    "https://",
+    "https:///KEY123456",
+]
+RPC_ACCEPTED = [
+    "https://rpc.example/KEY123456",
+    "  https://rpc.example/KEY123456  ",
+    "http://127.0.0.1:8545",
+    "http://localhost:8545",
+    "http://[::1]:8545",
+]
+
+
+@pytest.mark.parametrize("url", RPC_REFUSED)
+def test_rpc_url_refuses_plain_http_to_a_remote_node(monkeypatch, url):
+    monkeypatch.setenv("BLAZEPHOENIX_RPC_OPTIMISM", url)
+    with pytest.raises(bp.BPError) as e:
+        bp.rpc_url(10)
+    assert e.value.code == "rpc_required"
+    assert "KEY123456" not in str(e.value) and "evil" not in str(e.value)   # never echo the URL
+
+
+@pytest.mark.parametrize("url", RPC_ACCEPTED)
+def test_rpc_url_accepts_https_and_a_local_http_node(monkeypatch, url):
+    monkeypatch.setenv("BLAZEPHOENIX_RPC_OPTIMISM", url)
+    assert bp.rpc_url(10) == url.strip()
+
+
 def test_network_errors_never_echo_the_rpc_url(monkeypatch):
     secret = "https://node.invalid/v1/SECRET-KEY-123"
     with pytest.raises(bp.BPError) as e:
