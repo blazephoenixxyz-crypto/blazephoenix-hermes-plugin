@@ -667,7 +667,7 @@ def _pv(net_out, can=True):
     return {"netOut": net_out, "canExecute": can}
 
 
-def test_execution_check_rules():  # mutants: M100 (danger line), M101 (caution off), M102 (revert ok)
+def test_execution_check_rules():  # mutants: M100 (danger line), M101 (caution off), M102 (revert ok), M220, M222
     assert bp.execution_check(_pv(10_000), None, 50)["verdict"] == "not established"
     assert bp.execution_check(_pv(10_000), {"reverted": True}, 50)["verdict"] == "danger"
     assert bp.execution_check(_pv(10_000, can=False), {"reverted": True}, 50)["verdict"] == "blocked"
@@ -675,7 +675,7 @@ def test_execution_check_rules():  # mutants: M100 (danger line), M101 (caution 
     assert (ok["verdict"], ok["gapBps"]) == ("ok", 50)                 # exactly the tolerance
     assert bp.execution_check(_pv(10_051), _x(10_000), 50)["verdict"] == "caution"
     assert bp.execution_check(_pv(9_949), _x(10_000), 50)["verdict"] == "caution"
-    assert bp.execution_check(_pv(12_000), _x(10_000), 50)["verdict"] == "caution"   # 2000 = the line
+    assert bp.execution_check(_pv(12_000), _x(10_000), 50)["verdict"] == "danger"    # 2000 = the line, inclusive
     over = bp.execution_check(_pv(12_001), _x(10_000), 50)
     assert (over["verdict"], over["gapBps"]) == ("danger", 2001)
 
@@ -689,6 +689,21 @@ def test_execution_check_gap_truncates_toward_zero():  # mutant: M103 (floor div
 def test_execution_check_other_path_says_so():
     g = bp.execution_check(_pv(10_000), _x(10_000, same=False), 50)
     assert g["samePath"] is False and "different path" in g["note"]
+
+
+EXEC_VECTORS = json.loads((ROOT / "tests/fixtures/exec-check-vectors.json").read_text())
+
+
+@pytest.mark.parametrize("c", EXEC_VECTORS["cases"], ids=[c["why"] for c in EXEC_VECTORS["cases"]])
+def test_execution_check_matches_the_sdk_vectors(c):  # mutants: M220, M221, M222, red on a5092b2
+    """Same verdict, reported gap and note as @blazephoenix/sdk executionCheck: the expected values in
+    the fixture were produced by the SDK (4b47e46), not by this plugin. The hard line is inclusive and
+    the thresholds compare the unrounded gap; only the reported gapBps is truncated toward zero."""
+    assert bp.HARD_IMPACT_BPS == EXEC_VECTORS["hardImpactBps"]
+    x = {"reverted": True} if c["net"] is None else _x(int(c["net"]), same=c["samePath"])
+    got = bp.execution_check(_pv(int(c["pvNetOut"]), can=c["canExecute"]), x, c["tol"])
+    assert (got["verdict"], got.get("gapBps"), got["note"]) == (
+        c["expect"]["verdict"], c["expect"]["gapBps"], c["expect"]["note"])
 
 
 def test_same_path_compares_pools_not_amounts():  # mutant: M104 (path check always true)

@@ -124,8 +124,8 @@ MUTANTS = {
     "M116 suffix stripped from the caller's tx in place": ("data = data[:-len(sfx)]", 'data = data[:-len(sfx)]; tx["data"] = "0x" + data.hex()'),
     "M117 suffix label always present": ('ERC-8021 bytes)"] if tagged else [])', 'ERC-8021 bytes)"] if True else [])'),
     "M118 suffix not removed": ("    if tagged:   #", "    if False:   #"),
-    "M100 execution danger line": ('"danger" if gap > HARD_IMPACT_BPS', '"danger" if gap > 10 * HARD_IMPACT_BPS'),
-    "M101 execution caution off": ('"caution" if abs(gap) > tol else "ok"', '"ok"'),
+    "M100 execution danger line": ("at_hard_line = scaled >= HARD_IMPACT_BPS * net", "at_hard_line = scaled >= 10 * HARD_IMPACT_BPS * net"),
+    "M101 execution caution off": ('"caution" if above or below else "ok"', '"ok"'),
     "M102 dry-run revert treated ok": ('out["verdict"] = "danger" if pv["canExecute"] else "blocked"', 'out["verdict"] = "ok"'),
     "M103 gap floor division": ("gap = abs(d) * 10_000 // net * (1 if d >= 0 else -1)", "gap = d * 10_000 // net"),
     "M104 path check always true": ("    return key(a) == key(b)", "    return True"),
@@ -233,6 +233,10 @@ MUTANTS = {
     "M190 dry-run minimum re-sent when higher": ("if verify_min < mn:", "if verify_min != mn:"),
     "M191 dry-run minimum never sent": ("if verify_min < mn:", "if False:"),
     "M192 explicit min_out replaced by the preview-based one": ('if rcp and mn is None and pv["canExecute"]:', 'if rcp and pv["canExecute"]:'),
+    "M220 execution hard line exclusive": ("at_hard_line = scaled >= HARD_IMPACT_BPS * net", "at_hard_line = scaled > HARD_IMPACT_BPS * net"),
+    "M221 execution tolerance on the truncated gap": ("above, below = scaled > tol * net, scaled < -tol * net",
+                                                       "above, below = gap > tol, gap < -tol"),
+    "M222 execution hard line on the truncated gap": ("at_hard_line = scaled >= HARD_IMPACT_BPS * net", "at_hard_line = gap > HARD_IMPACT_BPS"),
 }
 
 # The optional third-party signals (thirdparty.py and the bp.py tool around it): each is red in
