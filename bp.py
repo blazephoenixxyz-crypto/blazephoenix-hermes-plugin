@@ -268,9 +268,27 @@ def rpc_url(cid: int) -> str:
     from agent.secret_scope import get_secret
     name = _rpc_env(cid)
     url = (get_secret(name) or "").strip()
-    if not url.startswith(("https://", "http://")):
-        raise BPError("rpc_required", f"set {name} to your own node URL for {CHAINS[cid]['name']} (any provider)")
+    if not _rpc_url_allowed(url):
+        raise BPError("rpc_required", f"set {name} to your own node URL for {CHAINS[cid]['name']} (any provider): "
+                      "https://, or http:// only for a node on this machine (localhost)")
     return url
+
+
+_LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")
+
+
+def _rpc_url_allowed(url: str) -> bool:
+    """https anywhere; plain http only to a node on this machine (as @blazephoenix/sdk isAllowedRpcUrl).
+    Over http to anywhere else the key in the URL and every eth_call result travel in the clear."""
+    try:
+        u = urllib.parse.urlsplit(url)
+        host = u.hostname
+    except ValueError:
+        return False
+    scheme = u.scheme.lower()
+    if scheme == "https":
+        return bool(host)
+    return scheme == "http" and host in _LOCAL_HOSTS
 
 
 def _secrets() -> list:

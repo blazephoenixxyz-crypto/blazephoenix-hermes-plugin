@@ -233,6 +233,9 @@ MUTANTS = {
     "M190 dry-run minimum re-sent when higher": ("if verify_min < mn:", "if verify_min != mn:"),
     "M191 dry-run minimum never sent": ("if verify_min < mn:", "if False:"),
     "M192 explicit min_out replaced by the preview-based one": ('if rcp and mn is None and pv["canExecute"]:', 'if rcp and pv["canExecute"]:'),
+    "M193 plain http to a remote node accepted": ('    return scheme == "http" and host in _LOCAL_HOSTS\n', '    return scheme == "http"\n'),
+    "M194 local http node refused": ('_LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")', '_LOCAL_HOSTS = ()'),
+    "M195 unparsable RPC URL escapes as a raw error": ("    except ValueError:\n        return False\n    scheme", "    except KeyError:\n        return False\n    scheme"),
 }
 
 # The optional third-party signals (thirdparty.py and the bp.py tool around it): each is red in
