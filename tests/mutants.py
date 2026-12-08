@@ -233,6 +233,19 @@ MUTANTS = {
     "M190 dry-run minimum re-sent when higher": ("if verify_min < mn:", "if verify_min != mn:"),
     "M191 dry-run minimum never sent": ("if verify_min < mn:", "if False:"),
     "M192 explicit min_out replaced by the preview-based one": ('if rcp and mn is None and pv["canExecute"]:', 'if rcp and pv["canExecute"]:'),
+    # the Router's V4 hook gate (RouterE(9)), copied from bp-dex and pinned by tests/fixtures/router-hook-gate.json
+    "M240 V4 hook that returns deltas accepted": ("        if int(hook, 16) & HOOK_DELTA_FLAGS:\n", "        if False:\n"),
+    "M241 hook gate on every kind": ("if int(leg[1], 16) != 0 and runs_v4(leg[2])]", "if int(leg[1], 16) != 0]"),
+    "M242 dispatch without the reserves branch": ("    return (not _kind_has(kind, A_RESERVES) and not (", "    return (not ("),
+    "M243 hook gate on kind 4 only": ("and runs_v4(leg[2])]", "and leg[2] == 4]"),
+    "M244 delta flags without 1<<2": ("HOOK_DELTA_FLAGS = (1 << 3) | (1 << 2)", "HOOK_DELTA_FLAGS = (1 << 3)"),
+    "M245 Hub-gated hook never listed as not checked": ("for i, j, hook in hooked if int(hook, 16) & HOOK_SWAP_FLAGS]",
+                                                        "for i, j, hook in hooked if False]"),
+    "M246 every V4 hook listed as not checked": ("for i, j, hook in hooked if int(hook, 16) & HOOK_SWAP_FLAGS]",
+                                                 "for i, j, hook in hooked]"),
+    "M247 kind table nibble (kind 8) lost": ("THETA_ATTR = 0x040A9400A9", "THETA_ATTR = 0x000A9400A9"),
+    "M248 dispatch without the external branch": ("(_kind_has(kind, A_CONC_POOL) or kind == KIND_EXTERNAL)", "_kind_has(kind, A_CONC_POOL)"),
+    "M249 dispatch without the pool-concentrated branch": ("(_kind_has(kind, A_CONC_POOL) or kind == KIND_EXTERNAL)", "(kind == KIND_EXTERNAL)"),
 }
 
 # The optional third-party signals (thirdparty.py and the bp.py tool around it): each is red in
