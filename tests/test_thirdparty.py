@@ -32,6 +32,10 @@ Mutants (tests/mutants.py, FILE_MUTANTS), each red here:
   TP24 one slot pool for both providers               -> test_in_flight_fetches_are_capped_per_provider
   TP25 listed symbol taken without a type check       -> test_fuzz_hostile_shapes_never_raise
   TP26 impostor kinds iterated without a list check   -> test_fuzz_hostile_shapes_never_raise
+  TP30 malformed board read as one with no rows       -> test_malformed_board_is_unavailable
+  TP31 board fields shown before the rows check       -> test_malformed_board_is_unavailable
+  TP32 empty rows list taken as malformed             -> test_board_rows_list_is_an_answer,
+                                                         test_malformed_board_is_unavailable[object]
 """
 import copy
 import hashlib
@@ -312,6 +316,37 @@ def test_premium_is_the_providers_own_figure(premium):
     board["rows"][0]["premiumBps"] = premium
     out = tp.stockguard_nav(8453, AAPL, fetch=Provider(serve(sg=board)))
     assert out["status"] == "ok" and out["premiumBps"] == premium
+
+
+_NO_ROWS = object()
+
+
+@pytest.mark.parametrize("rows", [_NO_ROWS, None, {}, {"0": BOARD["rows"][0]}, "rows", 42, True, 1.5],
+                         ids=["absent", "null", "empty-object", "object", "string", "int", "bool", "float"])
+def test_malformed_board_is_unavailable(rows):
+    """A board without a rows list is a provider failure, not an answer about this token:
+    "unavailable" with nothing of the board shown, as the SDK (rows checked before any field is read)."""
+    board = copy.deepcopy(BOARD)
+    if rows is _NO_ROWS:
+        del board["rows"]
+    else:
+        board["rows"] = rows
+    out = tp.stockguard_nav(8453, AAPL, fetch=Provider(serve(sg=board)))
+    assert out == tp._nav_signal()
+    assert out["status"] == "unavailable" and (out["providerDisclaimer"], out["checkedAt"]) == (None, None)
+
+
+@pytest.mark.parametrize("rows,status", [
+    ([], "no_nav"),                                          # a list with no row for this token: an answer
+    ([None, 7, "x", [], {}, {"address": 7}], "no_nav"),
+    ([None, 7, "x", {"address": FAKE}, BOARD["rows"][0]], "ok"),
+])
+def test_board_rows_list_is_an_answer(rows, status):
+    board = copy.deepcopy(BOARD)
+    board["rows"] = copy.deepcopy(rows)
+    out = tp.stockguard_nav(8453, AAPL, fetch=Provider(serve(sg=board)))
+    assert out["status"] == status
+    assert out["providerDisclaimer"] == BOARD["disclaimer"] and out["checkedAt"] is not None
 
 
 def test_round_half_away_from_zero():

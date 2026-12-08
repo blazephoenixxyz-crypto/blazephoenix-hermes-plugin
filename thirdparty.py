@@ -200,8 +200,6 @@ def _row_for(rows, address):
     Never by symbol: a token that copies a listed symbol must not borrow the
     listed token's NAV.
     """
-    if not isinstance(rows, list):
-        return None
     want = address.lower()
     for row in rows:
         if isinstance(row, dict) and isinstance(row.get("address"), str) \
@@ -245,11 +243,11 @@ def stockguard_nav(chain_id, address, *, fetch=None, timeout_ms=None):
     fetch = fetch or http_get
     timeout_ms = DEFAULT_TIMEOUT_MS if timeout_ms is None else timeout_ms
     board = _fetch_json(fetch, STOCKGUARD_BOARD, timeout_ms)
-    if board is None:
+    if board is None or not isinstance(board.get("rows"), list):   # no rows list: no answer about any token
         return out
     out["providerDisclaimer"] = _str(board.get("disclaimer"))
     out["checkedAt"] = _iso_ms(board.get("generatedAt"))
-    row = _row_for(board.get("rows"), address)
+    row = _row_for(board["rows"], address)
     if row is None:
         out["status"] = "no_nav"
         return out

@@ -239,6 +239,11 @@ MUTANTS = {
 # tests/test_thirdparty.py (its header names the test). Each entry: [(file, old, new), ...].
 _TP_GUARD = '    except Exception:  # a provider failure stays inside the signal: status "unavailable"\n'
 _TP_ROUND = "    a = abs(x)\n    n = math.floor(a)\n    if a - n >= 0.5:\n        n += 1\n    return -n if x < 0 else n\n"
+_TP_ROWS = ('    if board is None or not isinstance(board.get("rows"), list):'
+            '   # no rows list: no answer about any token\n        return out\n')
+_TP_BOARD_FIELDS = ('    out["providerDisclaimer"] = _str(board.get("disclaimer"))\n'
+                    '    out["checkedAt"] = _iso_ms(board.get("generatedAt"))\n')
+
 FILE_MUTANTS = {
     "TP1 signal merged into the quote object": [("bp.py",
         "        \"measuredOn\": f\"your RPC (BLAZEPHOENIX_RPC_{CHAINS[cid]['key']}), Quoter {CHAINS[cid]['quoter']}\",\n",
@@ -310,6 +315,14 @@ FILE_MUTANTS = {
         '        symbol=_str(body.get("symbol")),\n', '        symbol=body.get("symbol"),\n')],
     "TP26 impostor kinds iterated without a list check": [("thirdparty.py",
         "        strong = isinstance(kinds, list) and any(", "        strong = any(")],
+    "TP30 malformed board read as a board with no rows": [("thirdparty.py", _TP_ROWS,
+        "    if board is None:\n        return out\n"
+        "    if not isinstance(board.get(\"rows\"), list):\n        board = dict(board, rows=[])\n")],
+    "TP31 board fields shown before the rows check": [("thirdparty.py", _TP_ROWS + _TP_BOARD_FIELDS,
+        "    if board is None:\n        return out\n" + _TP_BOARD_FIELDS
+        + "    if not isinstance(board.get(\"rows\"), list):\n        return out\n")],
+    "TP32 empty rows list taken as malformed": [("thirdparty.py",
+        'if board is None or not isinstance(board.get("rows"), list):', 'if board is None or not board.get("rows"):')],
 }
 
 # Known survivors: none today, every mutant above is killed. A name listed here would not fail CI.
