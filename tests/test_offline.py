@@ -329,14 +329,14 @@ def test_json_rpc_errors_never_echo_the_rpc_key_in_any_written_form(monkeypatch,
     assert gone.lower() not in str(e.value).lower()
 
 
-def test_scrub_vectors_shared_with_the_mcp_server():
-    """tests/fixtures/scrub-vectors.json holds the same bytes as the MCP server's copy
-    (scripts/fixtures/scrub-vectors.json): both redactors must give every expected answer."""
+def test_scrub_vectors_shared_with_the_mcp_server():  # mutants: M80, M210, M211, M212, red on a5092b2
+    """tests/fixtures/scrub-vectors.json: every expected answer, written by hand, must come out of the
+    redactor. The bytes are pinned so a copy in another BlazePhoenix redactor can be compared."""
     raw = (ROOT / "tests/fixtures/scrub-vectors.json").read_bytes()
     assert __import__("hashlib").sha256(raw).hexdigest() == \
-        "a9c93336dee2cdeb43e42441a26fd7d2c2d8e1a74ea9062baa75d63186d03d5a"   # pinned in both repos
+        "80b933df82b76f5ddc07f17acfcbee3a134d423f5c792693596dcecfa01f903c"   # pinned for every copy
     vec = json.loads(raw)
-    assert (vec["short"], vec["mark"]) == (bp._SHORT, "[redacted]") and len(vec["cases"]) == 49
+    assert (vec["short"], vec["mark"]) == (bp._SHORT, "[redacted]") and len(vec["cases"]) == 55
     got = [(c["name"], (bp._redact if c["layer"] == "redact" else bp.seal)(c["text"], c["secrets"]))
            for c in vec["cases"]]
     assert got == [(c["name"], c["expect"]) for c in vec["cases"]]
