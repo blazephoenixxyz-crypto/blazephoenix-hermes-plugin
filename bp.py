@@ -491,6 +491,34 @@ def route_consistent(route, tin: str, tout: str) -> bool:
             and all(len(h[4]) > 0 for h in hops))
 
 
+# The Router's V4 hook gate, copied from bp-dex 0d32d2f so the pure verifier refuses from calldata what the
+# Router refuses with RouterE(9). Pinned line by line: tests/fixtures/router-hook-gate.json, checked here by
+# tests/test_offline.py and against bp-dex itself by tests/test_dex_parity.py.
+THETA_ATTR = 0x040A9400A9                  # BlazePhoenixCore.sol: 4 attribute bits per kind, kind k at [4k+3 : 4k]
+A_RESERVES, A_CONC_POOL, A_CONC_SING = 0x1, 0x2, 0x4
+KIND_EXTERNAL = 9
+HOOK_DELTA_FLAGS = (1 << 3) | (1 << 2)     # Core.hookAltersDeltas: the hook can return swap deltas
+HOOK_SWAP_FLAGS = 0xCC                     # Core.hookRunsInSwap: the manager enters the hook during a swap
+
+
+def _kind_has(kind: int, mask: int) -> bool:
+    return ((THETA_ATTR >> (kind << 2)) & 0xF) & mask == mask
+
+
+def runs_v4(kind: int) -> bool:
+    """Does the Router send a leg of this kind to the V4 singleton (Router._execScaled: reserves first, then
+    pool-concentrated or external, then the singleton)? Only there are the leg's hooks gated."""
+    return (not _kind_has(kind, A_RESERVES) and not (_kind_has(kind, A_CONC_POOL) or kind == KIND_EXTERNAL)
+            and _kind_has(kind, A_CONC_SING))
+
+
+def v4_hooks(route) -> list:
+    """(hop, leg, hook) for every leg the Router sends to V4 with a nonzero hook. A leg the Router would
+    scale to zero input is skipped there before the gate; it is gated here anyway (stricter, fails closed)."""
+    return [(i, j, leg[1]) for i, hop in enumerate(route[0]) for j, leg in enumerate(hop[4])
+            if int(leg[1], 16) != 0 and runs_v4(leg[2])]
+
+
 def phoenix_check(pv: dict, tin: str, tout: str) -> str:
     impact = min(10_000, pv["route"][4])
     if not pv["canExecute"] or not route_consistent(pv["route"], tin, tout):
@@ -602,6 +630,10 @@ def verify_swap(cid: int, tx: dict, *, token_in: str, token_out: str, amount_in:
         bad.append("route does not connect tokenIn to tokenOut")
     if route is not None and r != route:
         bad.append("encoded route differs from the route your node returned")
+    hooked = v4_hooks(r)
+    for i, j, hook in hooked:
+        if int(hook, 16) & HOOK_DELTA_FLAGS:
+            bad.append(f"hop {i} leg {j}: V4 hook {hook} can return swap deltas, the Router refuses it (RouterE(9))")
     if approval is not None and (str(approval.get("token", "")).lower() != tin
                                  or str(approval.get("spender", "")).lower() != c["router"].lower()
                                  or int(str(approval.get("amount", "0"))) != amount_in):
@@ -612,10 +644,16 @@ def verify_swap(cid: int, tx: dict, *, token_in: str, token_out: str, amount_in:
     return {"ok": True, "function": "swapExactIn", "router": c["router"], "amountIn": str(amt),
             "userMinOut": str(mn), "recipient": to, "deadline": dl, "hops": len(r[0]),
             "checked": ["router address", "selector", "canonical encoding", "amountIn", "recipient",
-                        "userMinOut", "deadline", "route connects tokenIn to tokenOut", "value"]
+                        "userMinOut", "deadline", "route connects tokenIn to tokenOut", "value",
+                        "no V4 hook that can return swap deltas (hook address bits)"]
             + (["route equals your node's preview"] if route is not None else [])
             + (["Base Builder Code suffix (exact ERC-8021 bytes)"] if tagged else [])
-            + (["exact approval"] if approval is not None else [])}
+            + (["exact approval"] if approval is not None else []),
+            # The Router's second RouterE(9) reads the Hub (hookPaused); calldata alone cannot decide it.
+            "notChecked": [f"hook admission: hop {i} leg {j} runs V4 hook {hook} in the swap; the Router refuses it "
+                           "(RouterE(9)) while the Hub has it paused (revoked, or its code changed since it was "
+                           "pinned), which is Hub state on your node, not in the calldata"
+                           for i, j, hook in hooked if int(hook, 16) & HOOK_SWAP_FLAGS]}
 
 
 # ---- quote -------------------------------------------------------------------------------------

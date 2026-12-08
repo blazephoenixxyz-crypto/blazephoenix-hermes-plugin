@@ -6,6 +6,7 @@ import copy
 import json
 import pathlib
 import random
+import re
 import sys
 import time
 
@@ -236,6 +237,139 @@ def test_zero_min_is_never_accepted():  # mutant: M13
 def test_other_selector_is_refused():
     with pytest.raises(bp.BPError):
         verify({**FX["tx"], "data": "0x095ea7b3" + FX["tx"]["data"][10:]})
+
+
+# ---- the Router's V4 hook gate (RouterE(9)) -----------------------------------------------------
+# The oracle is the bp-dex source, vendored line by line in tests/fixtures/router-hook-gate.json
+# (pinned to bp-dex main by tests/test_dex_parity.py), never bp.py itself.
+
+GATE = json.loads((ROOT / "tests/fixtures/router-hook-gate.json").read_text())
+CORE = [t for _, t in GATE["files"]["src/BlazePhoenixCore.sol"]]
+ROUTER = [t for _, t in GATE["files"]["src/BlazePhoenixRouter.sol"]]
+DELTA_BITS = (1 << 3) | (1 << 2)
+
+
+def _sol_int(pattern):
+    """The one integer a vendored Core line carries."""
+    (m,) = [m for m in (re.fullmatch(pattern, t) for t in CORE) if m]
+    return int(m.group(1), 0)
+
+
+SOL_THETA = _sol_int(r"uint256 internal constant THETA_ATTR = (0x[0-9A-Fa-f]+);")
+SOL_RES, SOL_POOL, SOL_SING = (_sol_int(rf"uint8 internal constant {n} = (0x[0-9A-Fa-f]+);")
+                               for n in ("A_RESERVES", "A_CONC_POOL", "A_CONC_SING"))
+SOL_EXT = _sol_int(r"uint8 internal constant KIND_EXTERNAL = (\d+);")
+
+
+def _router_runs_v4(theta, kind):
+    """Router._execScaled, from the vendored lines: reserves first, then pool-concentrated or external, then the singleton."""
+    def has(mask):
+        return ((theta >> (kind << 2)) & 0xF) & mask == mask
+    return not has(SOL_RES) and not (has(SOL_POOL) or kind == SOL_EXT) and has(SOL_SING)
+
+
+def _hook(bits):
+    """A hook address whose low 14 bits are `bits`; the high bits are arbitrary, as a CREATE2 miner leaves them."""
+    return "0x" + format((0xA11CE << 140) | bits, "040x")
+
+
+def _hooked(hook, kind, hops=1, at=(-1, -1)):
+    """The fixture route (1 hop, 5 legs) with the leg at (hop, leg) index `at` (default: the LAST leg of the LAST hop)
+    set to `hook` and `kind`; with hops=2 the hop is split through a middle token."""
+    route = copy.deepcopy(PV["route"])
+    if hops == 2:
+        mid = "0x" + "11" * 20
+        first, second = copy.deepcopy(route[0][0]), copy.deepcopy(route[0][0])
+        first[1], second[0] = mid, mid
+        route[0] = [first, second]
+    leg = route[0][at[0]][4][at[1]]
+    leg[1], leg[2] = hook, kind
+    data = "0x" + bp.SEL_SWAP + bp._enc(bp.SWAP_IN, [route, AMT, MIN, RCP, int(REQ["deadline"])]).hex()
+    return {**FX["tx"], "data": data}, route
+
+
+def test_hook_gate_copy_equals_the_router_source():  # mutants: M244 (delta mask), M247 (one table nibble)
+    assert bp.THETA_ATTR == SOL_THETA
+    assert (bp.A_RESERVES, bp.A_CONC_POOL, bp.A_CONC_SING, bp.KIND_EXTERNAL) == (SOL_RES, SOL_POOL, SOL_SING, SOL_EXT)
+    (m,) = [m for m in (re.fullmatch(r"uint256 deltaFlags = \(1 << (\d+)\) \| \(1 << (\d+)\);", t) for t in CORE) if m]
+    assert bp.HOOK_DELTA_FLAGS == (1 << int(m.group(1))) | (1 << int(m.group(2)))
+    # Core masks the hook to its low 14 bits first; bp.py drops that mask, exact only while the flags sit inside it.
+    assert bp.HOOK_DELTA_FLAGS & ~_sol_int(r"uint256 bits = uint160\(hook\) & (0x[0-9A-Fa-f]+);") == 0
+    assert bp.HOOK_SWAP_FLAGS == _sol_int(r"return \(uint160\(hook\) & (0x[0-9A-Fa-f]+)\) != 0;")
+    # The shapes bp.py copies: 4 bits per kind, an all-bits kindHas, the dispatch of _execScaled, the gate itself.
+    assert "return uint8((THETA_ATTR >> (uint256(kind) << 2)) & 0xF);" in CORE
+    assert "return (thetaOf(kind) & mask) == mask;" in CORE
+    assert ROUTER[1:9] == [
+        "uint8 k = leg.kind;",
+        "if (BPC.kindHas(k, BPC.A_RESERVES)) {",
+        "} else if (BPC.kindHas(k, BPC.A_CONC_POOL) || k == BPC.KIND_EXTERNAL) {",
+        "} else if (BPC.kindHas(k, BPC.A_CONC_SING)) {",
+        "(declared, took) = _execV4Amt(leg, tokenIn, amt);",
+        "if (leg.hooks != address(0)) {",
+        "if (BPC.hookAltersDeltas(leg.hooks)) revert RouterE(9);",
+        "if (BPC.hookRunsInSwap(leg.hooks) && hub.hookPaused(leg.hooks)) revert RouterE(9);"]
+
+
+@pytest.mark.parametrize("theta", [
+    None,   # today's table: kinds 4 and 8 only
+    # synthetic tables, so each clause of the dispatch decides a kind: 0 singleton only, 2 reserves+singleton,
+    # 3 pool+singleton, 7 singleton+pair-verifiable, 9 (external) singleton
+    0x4 | (0x5 << 8) | (0x6 << 12) | (0xC << 28) | (0x4 << 36),
+])
+def test_v4_dispatch_matches_the_router(monkeypatch, theta):  # mutants: M242 M247 M248 M249
+    if theta is not None:
+        monkeypatch.setattr(bp, "THETA_ATTR", theta)
+    for kind in range(256):
+        assert bp.runs_v4(kind) == _router_runs_v4(bp.THETA_ATTR, kind), kind
+    if theta is None:
+        assert {k for k in range(256) if bp.runs_v4(k)} == {4, 8}
+    else:
+        assert {k for k in range(256) if bp.runs_v4(k)} == {0, 7}
+
+
+def _where(route, at):
+    """The "hop i leg j" text bp.py writes for the leg at index `at` of `route`."""
+    i = at[0] % len(route[0])
+    return f"hop {i} leg {at[1] % len(route[0][i][4])}"
+
+
+# at=(0, 0) with hops=2 puts the hook on the first leg of the first hop: the Router gates every leg of every hop
+# (_execScaled), so a gate that reads only the last leg (M253) or only the last hop (M254) lets it through.
+@pytest.mark.parametrize("at", [(-1, -1), (0, 0)], ids=["last-leg-last-hop", "hop0-leg0"])
+@pytest.mark.parametrize("hops", [1, 2])
+@pytest.mark.parametrize("kind", [4, 8])
+@pytest.mark.parametrize("bits", [1 << 2, 1 << 3, DELTA_BITS, (1 << 2) | (1 << 7) | (1 << 6)])
+def test_v4_hook_that_returns_deltas_is_refused(bits, kind, hops, at):  # mutants: M240 M243 M244 M247 M253 M254
+    tx, route = _hooked(_hook(bits), kind, hops, at)
+    for node_route in (route, None):   # quote (the node's route) and verify_calldata (no route)
+        msg = refused(tx, route=node_route)
+        assert "RouterE(9)" in msg and _hook(bits) in msg and _where(route, at) + ": V4 hook" in msg
+
+
+@pytest.mark.parametrize("kind", [0, 1, 5, 6, 9])
+def test_delta_hook_on_a_leg_the_router_does_not_send_to_v4_passes(kind):  # mutant: M241 (gate on every kind)
+    tx, route = _hooked(_hook(DELTA_BITS), kind)
+    out = verify(tx, route=route)
+    assert out["ok"] and out["notChecked"] == []
+
+
+@pytest.mark.parametrize("at", [(-1, -1), (0, 0)], ids=["last-leg-last-hop", "hop0-leg0"])
+@pytest.mark.parametrize("hops", [1, 2])
+@pytest.mark.parametrize("bits", [1 << 7, 1 << 6, (1 << 7) | (1 << 6) | 0x3F33])
+def test_v4_hook_that_runs_in_the_swap_is_listed_as_not_checked(bits, hops, at):  # mutants: M245 (never listed) M253 M254
+    tx, route = _hooked(_hook(bits), 8, hops, at)
+    out = verify(tx, route=None)
+    assert out["ok"] and len(out["notChecked"]) == 1
+    assert _hook(bits) in out["notChecked"][0] and "Hub" in out["notChecked"][0]
+    assert _where(route, at) + " runs V4 hook" in out["notChecked"][0]
+
+
+@pytest.mark.parametrize("hook", [_hook(0x10), _hook(0x3F33), _hook(0), "0x" + "00" * 20])
+def test_v4_hook_outside_the_swap_passes_with_nothing_unchecked(hook):  # mutant: M246 (listed always)
+    tx, route = _hooked(hook, 4)
+    out = verify(tx, route=route)
+    assert out["ok"] and out["notChecked"] == []
+    assert "no V4 hook that can return swap deltas (hook address bits)" in out["checked"]
 
 
 # ---- Phoenix Check ----------------------------------------------------------------------------

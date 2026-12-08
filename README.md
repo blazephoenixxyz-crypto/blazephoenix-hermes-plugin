@@ -4,7 +4,7 @@ Swap quotes from [BlazePhoenix](https://blazephoenix.xyz), the fully on-chain DE
 
 - The quote is an `eth_call` to the BlazePhoenix Quoter, run on the RPC URL you configure. BlazePhoenix never sees your node and runs no RPC for you.
 - The plugin decodes the raw result itself and refuses a hosted decode whose net output, gross output or tokens differ from what your node returned.
-- Unsigned Router calldata is checked field by field (router address, canonical encoding (on Base, the exact ERC-8021 Base Builder Code suffix is accepted), amount, recipient, minimum output, deadline, approval, and the route your node previewed) before it is shown as ready to sign.
+- Unsigned Router calldata is checked field by field (router address, canonical encoding (on Base, the exact ERC-8021 Base Builder Code suffix is accepted), amount, recipient, minimum output, deadline, approval, the route your node previewed, and no Uniswap V4 hook that can return swap deltas, which the Router refuses) before it is shown as ready to sign. What calldata cannot show is listed under `notChecked`: a V4 hook that runs in the swap is also refused while the Hub has it paused, and that is state on your node.
 - It never signs, never sends a transaction and never handles a private key. Standard library only, no Python dependencies.
 
 ## Tools

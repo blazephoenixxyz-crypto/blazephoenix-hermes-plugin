@@ -47,8 +47,10 @@ VERIFY = {
         "transaction) before it is signed; blazephoenix_quote already verifies its own. Pure and offline: decodes the "
         "swapExactIn call and refuses it unless the target is the pinned Router, value is 0, the encoding is canonical "
         "(on Base, the exact ERC-8021 Builder Code suffix is accepted), the amount and recipient equal what the user "
-        "asked for, the minimum output is not below it, the deadline is within the next hour and the route connects "
-        "token_in to token_out."
+        "asked for, the minimum output is not below it, the deadline is within the next hour, the route connects "
+        "token_in to token_out and no leg sends the swap to a Uniswap V4 hook whose address lets it return swap "
+        "deltas (the Router refuses those). Whether the Hub has paused a hook that runs in the swap is node state: "
+        "the answer lists it under notChecked."
     ),
     "parameters": {
         "type": "object",
