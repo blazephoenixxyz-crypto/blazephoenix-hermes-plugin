@@ -584,6 +584,8 @@ def verify_swap(cid: int, tx: dict, *, token_in: str, token_out: str, amount_in:
         bad.append(f"amountIn {amt} != {amount_in}")
     if to != rcp:
         bad.append(f"recipient {to} != {rcp}")
+    if int(to, 16) == 0:
+        bad.append("recipient is the zero address: the output would be burned")
     if mn < max(min_out, 1):
         bad.append(f"userMinOut {mn} < required {max(min_out, 1)}")
     if deadline is not None and dl != deadline:
@@ -721,8 +723,12 @@ def quote(chain, token_in: str, token_out: str, amount_in, recipient: str | None
         out["verification"] = verify_swap(cid, dec["tx"], token_in=tin, token_out=tout, amount_in=amt,
                                           recipient=rcp, min_out=verify_min, deadline=int(req["deadline"]),
                                           route=pv["route"], approval=dec.get("approval"))
-        out["approval"] = dec.get("approval")
-        out["unsignedTx"] = {**dec["tx"], "chainId": cid}
+        # Only the fields verify_swap checked leave here: gas, fees, nonce or sender from the hosted
+        # decode are never read, so they are not passed on (your wallet sets gas and fees).
+        ap = dec.get("approval")
+        out["approval"] = {k: ap[k] for k in ("token", "spender", "amount")} if ap is not None else None
+        out["unsignedTx"] = {"to": dec["tx"]["to"], "data": dec["tx"]["data"], "value": dec["tx"].get("value", "0"),
+                             "chainId": cid}
         out["note"] = "Unsigned. Review it, then sign in your own wallet; this plugin never signs or sends."
     elif dec.get("txError"):
         out["txError"] = dec["txError"]

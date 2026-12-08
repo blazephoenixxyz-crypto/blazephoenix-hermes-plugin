@@ -237,6 +237,11 @@ MUTANTS = {
     "M194 local http node refused": ('_LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")', '_LOCAL_HOSTS = ()'),
     "M195 unparsable RPC URL escapes as a raw error": ("    except ValueError:\n        return False\n    scheme", "    except KeyError:\n        return False\n    scheme"),
     "M196 https without a host accepted": ("        return bool(host)\n", "        return True\n"),
+    "M200 zero recipient accepted": ("    if int(to, 16) == 0:\n", "    if False:\n"),
+    "M201 hosted tx fields passed on unverified": ('out["unsignedTx"] = {"to": dec["tx"]["to"],', 'out["unsignedTx"] = {**dec["tx"], "to": dec["tx"]["to"],'),
+    "M202 hosted approval fields passed on unverified": (
+        'out["approval"] = {k: ap[k] for k in ("token", "spender", "amount")} if ap is not None else None',
+        'out["approval"] = ap'),
 }
 
 # The optional third-party signals (thirdparty.py and the bp.py tool around it): each is red in

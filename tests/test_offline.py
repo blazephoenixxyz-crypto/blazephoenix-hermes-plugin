@@ -208,6 +208,20 @@ def test_caller_intent_mismatch_is_refused(kw):
     refused(**kw)
 
 
+ZERO = "0x" + "00" * 20
+
+
+def test_zero_recipient_is_refused_even_when_asked():  # mutant: M200, red on a5092b2
+    """A swap paying the zero address burns the output: refused locally, not left to the hosted prepare."""
+    data = "0x" + bp.SEL_SWAP + bp._enc(bp.SWAP_IN, [PV["route"], AMT, MIN, ZERO, int(REQ["deadline"])]).hex()
+    with pytest.raises(bp.BPError) as e:
+        verify({**FX["tx"], "data": data}, recipient=ZERO)
+    assert e.value.code == "calldata_mismatch" and "zero address" in str(e.value)
+    one = "0x" + "00" * 19 + "01"   # boundary: the lowest non-zero address is only a recipient check
+    data1 = "0x" + bp.SEL_SWAP + bp._enc(bp.SWAP_IN, [PV["route"], AMT, MIN, one, int(REQ["deadline"])]).hex()
+    assert verify({**FX["tx"], "data": data1}, recipient=one)["recipient"] == one
+
+
 def test_min_out_boundary():  # range: exactly the encoded minimum passes, one above refuses
     assert verify(min_out=MIN)["ok"]
     refused(min_out=MIN + 1)
@@ -692,6 +706,30 @@ def test_quote_returns_verified_tx_when_node_says_executable(monkeypatch, hosted
     out = _quote(monkeypatch, can_execute=True, min_out=str(MIN), hosted_verdict=hosted_verdict, server="honest")
     assert out["verification"]["ok"] and out["unsignedTx"]["chainId"] == 8453
     assert "txError" not in out
+
+
+HOSTED_EXTRA = {"gas": "0x1", "gasLimit": "0x1", "gasPrice": "0x" + "ff" * 16, "maxFeePerGas": "0x" + "ff" * 16,
+                "maxPriorityFeePerGas": "0x" + "ff" * 16, "nonce": "0x0", "from": "0x" + "11" * 20, "type": "0x0",
+                "accessList": [{"address": "0x" + "22" * 20, "storageKeys": []}], "chainId": 1}
+
+
+def test_quote_returns_only_the_verified_tx_fields(monkeypatch):  # mutants: M201, M202, red on a5092b2
+    """The hosted decode may add gas, fee, nonce, sender or chain fields that verify_swap never reads:
+    none of them reaches the unsigned tx or the approval. Gas and fees are your wallet's to set."""
+    tx = {**FX["tx"], **HOSTED_EXTRA}
+    pv = copy.deepcopy(PV)
+    pv["canExecute"] = True
+    dec = {"ok": True, "checks": {"verdict": "ok"}, "tx": tx,
+           "approval": {**FX["approval"], "gas": "0x1", "maxFeePerGas": "0x" + "ff" * 16}}
+    monkeypatch.setenv("BLAZEPHOENIX_RPC_BASE", "https://node.invalid")
+    monkeypatch.setattr(bp, "rpc", _node)
+    monkeypatch.setattr(bp, "_round", lambda *a: (REQ, pv, dec))
+    monkeypatch.setattr(bp.time, "time", lambda: NOW)
+    out = bp.quote("base", TIN, TOUT, str(AMT), recipient=RCP, min_out=str(MIN))
+    assert out["verification"]["ok"]
+    assert out["unsignedTx"] == {"to": FX["tx"]["to"], "data": FX["tx"]["data"], "value": FX["tx"]["value"],
+                                 "chainId": 8453}
+    assert out["approval"] == FX["approval"]
 
 
 def test_quote_returns_the_suffixed_tx_byte_for_byte(monkeypatch):  # mutant: M116 (stripped in place)
