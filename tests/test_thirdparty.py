@@ -32,6 +32,10 @@ Mutants (tests/mutants.py, FILE_MUTANTS), each red here:
   TP24 one slot pool for both providers               -> test_in_flight_fetches_are_capped_per_provider
   TP25 listed symbol taken without a type check       -> test_fuzz_hostile_shapes_never_raise
   TP26 impostor kinds iterated without a list check   -> test_fuzz_hostile_shapes_never_raise
+  TP27 provider text shown raw                        -> test_provider_text_is_shown_without_hidden_characters,
+                                                         test_invisible_imitated_symbol_still_warns
+  TP28 format (bidi) characters kept                  -> test_provider_text_is_shown_without_hidden_characters
+  TP29 impostor verdict gated on the cleaned symbol   -> test_invisible_imitated_symbol_still_warns
 """
 import copy
 import hashlib
@@ -302,6 +306,63 @@ def test_tool_errors_are_sealed(monkeypatch):
     assert json.loads(text)["ok"] is False and "arb.invalid" not in text and "ARB0123" not in text
     bad = json.loads(_plugin("bpplugin_tp_err2").third_party_signals({"chain": "nochain", "address": AAPL}))
     assert bad["ok"] is False and bad["code"] == "bad_request"
+
+
+# ---- text a provider chose is shown without what a reader cannot see ------------------------------
+# The expected side is written out by hand: the oracle is not the code under test.
+
+HIDDEN = [
+    ("AAPL‮c", "AAPLc"),                              # right-to-left override (Cf, bidi)
+    ("⁦AAPLc⁩‏", "AAPLc"),                  # isolate and right-to-left mark (Cf, bidi)
+    ("Ap‍ple​ Inc.", "Apple Inc."),              # zero-width joiner and space (Cf)
+    ("﻿AAPLc­", "AAPLc"),                        # byte-order mark, soft hyphen (Cf)
+    ("AAPLc\U000e0041\U000e0042", "AAPLc"),                # tag characters (Cf): text a model reads, nobody sees
+    ("\x1b[31mAAPLc\x1b[0m", "[31mAAPLc[0m"),              # terminal escapes (Cc)
+    ("AA\x00PL\x07c\x7f\x85", "AAPLc"),                    # NUL, BEL, DEL, NEL (Cc)
+    ("line\nbreak\ttab\r", "linebreaktab"),                # line feed, tab, carriage return (Cc)
+    ("AAPL c ", "AAPLc"),                        # line and paragraph separators (Zl, Zp)
+    ("AAPL\ud800c\udfff", "AAPLc"),                        # lone surrogates (Cs), sent as JSON \ud800 escapes
+    ("Société Générale – 日本",
+     "Société Générale – 日本"),   # visible text: kept as sent
+]
+
+
+@pytest.mark.parametrize("raw,shown", HIDDEN, ids=[f"v{i}" for i in range(len(HIDDEN))])
+def test_provider_text_is_shown_without_hidden_characters(monkeypatch, raw, shown):
+    """Every string a provider chose, in both signals and every verdict that shows one, through the tool."""
+    mod = _plugin("bpplugin_tp_text")
+    board = copy.deepcopy(BOARD)
+    board["disclaimer"] = raw
+    board["rows"][0].update(symbol=raw, navUpdatedAt=raw)
+    listed = dict(LISTED, issuer=raw, symbol=raw, name=raw, passport=raw, checked_at=raw)
+    imp = copy.deepcopy(IMPOSTOR)
+    imp["impostor"]["imitates_symbol"] = raw
+    imp.update(name=raw, passport=raw, checked_at=raw)
+    monkeypatch.setattr(mod.bp._tp(), "http_get", Provider(serve(sg=board, pos=listed)))
+    out = json.loads(mod.third_party_signals({"chain": "base", "address": AAPL}))["result"]
+    monkeypatch.setattr(mod.bp._tp(), "http_get", Provider(serve(sg=board, pos=imp)))
+    fake = json.loads(mod.third_party_signals({"chain": "base", "address": FAKE}))["result"]
+    sg, pos = out["stockguard"], out["proofofstock"]
+    assert sg["status"] == "ok" and pos["status"] == "listed"
+    assert (sg["providerDisclaimer"], sg["symbol"], sg["navUpdatedAt"]) == (shown,) * 3
+    assert (pos["issuer"], pos["symbol"], pos["name"], pos["passport"], pos["checkedAt"]) == (shown,) * 5
+    assert pos["headline"] == f"Issuer-listed · {shown} · Coinbase"
+    imp_out = fake["proofofstock"]
+    assert imp_out["status"] == "impostor" and imp_out["listedAddress"] == AAPL.lower()
+    assert (imp_out["imitatesSymbol"], imp_out["name"], imp_out["passport"], imp_out["checkedAt"]) == (shown,) * 4
+    assert imp_out["headline"] == f"Imitates {shown}"
+    assert fake["stockguard"]["providerDisclaimer"] == shown
+
+
+def test_invisible_imitated_symbol_still_warns():
+    """A strong imitation claim whose symbol is only hidden characters stays an impostor verdict: the
+    verdict reads what the provider sent and only what is shown is cleaned, so no warning is lost."""
+    imp = copy.deepcopy(IMPOSTOR)
+    imp["impostor"]["imitates_symbol"] = "‮​"
+    out = tp.proof_of_stock_issuer(8453, FAKE, fetch=Provider(serve(pos=imp)))
+    assert (out["status"], out["imitatesSymbol"], out["listedAddress"]) == ("impostor", "", AAPL.lower())
+    imp["impostor"]["imitates_symbol"] = ""
+    assert tp.proof_of_stock_issuer(8453, FAKE, fetch=Provider(serve(pos=imp)))["status"] == "not_listed"
 
 
 # ---- ranges and vectors ---------------------------------------------------------------------------
