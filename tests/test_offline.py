@@ -275,7 +275,8 @@ def test_missing_rpc_fails_closed(monkeypatch):
 
 # Plain http:// only to a node on this machine: anywhere else the key in the URL and every eth_call
 # result would cross the network in the clear (same rule as @blazephoenix/sdk isAllowedRpcUrl).
-# Mutants: M193, M194, M195, red on a5092b2.
+# Mutants: M193, M194, M195, red on a5092b2; M196 (https:// with no host). The SDK's WHATWG URL reads
+# "https:///KEY123456" as host "key123456" and accepts it; urlsplit finds no host, so it is refused here (fails closed).
 RPC_REFUSED = [
     "http://rpc.example/KEY123456",
     "HTTP://rpc.example/KEY123456",
@@ -288,6 +289,8 @@ RPC_REFUSED = [
     "ftp://rpc.example/KEY123456",
     "javascript:alert(1)",
     "rpc.example/KEY123456",
+    "https://",
+    "https:///KEY123456",
 ]
 RPC_ACCEPTED = [
     "https://rpc.example/KEY123456",

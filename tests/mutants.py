@@ -236,6 +236,7 @@ MUTANTS = {
     "M193 plain http to a remote node accepted": ('    return scheme == "http" and host in _LOCAL_HOSTS\n', '    return scheme == "http"\n'),
     "M194 local http node refused": ('_LOCAL_HOSTS = ("localhost", "127.0.0.1", "::1")', '_LOCAL_HOSTS = ()'),
     "M195 unparsable RPC URL escapes as a raw error": ("    except ValueError:\n        return False\n    scheme", "    except KeyError:\n        return False\n    scheme"),
+    "M196 https without a host accepted": ("        return bool(host)\n", "        return True\n"),
 }
 
 # The optional third-party signals (thirdparty.py and the bp.py tool around it): each is red in
