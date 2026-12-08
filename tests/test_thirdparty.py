@@ -36,6 +36,8 @@ Mutants (tests/mutants.py, FILE_MUTANTS), each red here:
                                                          test_invisible_imitated_symbol_still_warns
   TP28 format (bidi) characters kept                  -> test_provider_text_is_shown_without_hidden_characters
   TP29 impostor verdict gated on the cleaned symbol   -> test_invisible_imitated_symbol_still_warns
+  TP33 empty imitated symbol in the headline          -> test_invisible_imitated_symbol_still_warns
+  TP34 every impostor headline without its symbol     -> test_provider_text_is_shown_without_hidden_characters
 """
 import copy
 import hashlib
@@ -361,6 +363,7 @@ def test_invisible_imitated_symbol_still_warns():
     imp["impostor"]["imitates_symbol"] = "‮​"
     out = tp.proof_of_stock_issuer(8453, FAKE, fetch=Provider(serve(pos=imp)))
     assert (out["status"], out["imitatesSymbol"], out["listedAddress"]) == ("impostor", "", AAPL.lower())
+    assert out["headline"] == "Imitates a listed symbol"   # never "Imitates " with nothing after it
     imp["impostor"]["imitates_symbol"] = ""
     assert tp.proof_of_stock_issuer(8453, FAKE, fetch=Provider(serve(pos=imp)))["status"] == "not_listed"
 

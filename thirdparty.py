@@ -401,7 +401,7 @@ def proof_of_stock_issuer(chain_id, address, *, fetch=None, timeout_ms=None):
             la = imp.get("listed_address")
             out.update(
                 status="impostor",
-                headline=f"Imitates {sym}",
+                headline=f"Imitates {sym}" if sym else "Imitates a listed symbol",   # sym: only hidden characters
                 imitatesSymbol=sym,
                 listedAddress=la.lower() if _is_addr(la) else None,
             )
