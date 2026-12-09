@@ -98,6 +98,8 @@ MUTANTS = {
     "M81 fragment not removed": ('creds += [p["user"], p["pw"], p["frag"]]', 'creds += [p["user"], p["pw"]]'),
     "M82 raw text compared": ('return c.isspace() or unicodedata.category(c) in ("Cc", "Cf", "Cs") or any(a <= ord(c) <= b for a, b in _IGNORABLE)', "return False"),
     "M255 U+2065 not skipped when text is compared": ("(0x2065, 0x2065), ", ""),
+    "M256 early refusal drops the mismatches already found": (
+        '"; ".join([why, *bad]), {"mismatches": [why, *bad]} if bad else None)', 'why)'),
     "M83 via revert text not scrubbed": ('clean = _scrub(v["reason"], url)', 'clean = v["reason"]'),
     "M84 answers not sealed": ("for url in _secrets() if secrets is None else secrets:", "for url in []:"),
     "M85 seal removes lone pieces": ("longs |= _longs([np, *(", 'longs |= _longs([np, *np.split("/"), *('),

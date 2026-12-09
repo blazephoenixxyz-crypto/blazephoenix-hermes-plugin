@@ -751,6 +751,47 @@ def test_non_canonical_encoding_is_refused():  # mutant: M8 (canonical check dro
     refused({**FX["tx"], "data": FX["tx"]["data"] + "00" * 32})
 
 
+# ---- an early refusal (selector, decode, canonical encoding) keeps the mismatches already found ----
+# Same answer as the MCP server's verifyCalldata (blazephoenix-mcp src/verify.ts, early()).
+
+WRONG_TO = "0x" + "22" * 20
+TO_BAD = f"to {WRONG_TO} is not the Base Router {bp.CHAINS[8453]['router']}"
+VALUE_BAD = "value must be 0 for swapExactIn"
+SHORT_BODY = "0x" + bp.SEL_SWAP + "00" * 3          # the selector, then too few bytes to decode
+TRAILING = FX["tx"]["data"] + "00" * 32             # a valid call, then bytes the canonical check refuses
+
+
+def early_refusal(tx):
+    with pytest.raises(bp.BPError) as e:
+        verify(tx)
+    assert e.value.code == "calldata_mismatch"
+    return e.value
+
+
+def test_an_early_refusal_names_every_mismatch_already_found():  # mutant: M256, red on e4391c1
+    """Wrong Router, value 1 and data 0xdeadbeef: the answer names all three, the selector first."""
+    e = early_refusal({"to": WRONG_TO, "value": "1", "data": "0xdeadbeef"})
+    why = "not swapExactIn calldata (selector deadbeef)"
+    assert e.details == {"mismatches": [why, TO_BAD, VALUE_BAD]}
+    assert str(e) == f"{why}; {TO_BAD}; {VALUE_BAD}"
+
+
+@pytest.mark.parametrize("data", [SHORT_BODY, TRAILING])
+@pytest.mark.parametrize("extra, found", [({"to": WRONG_TO}, [TO_BAD]), ({"value": "1"}, [VALUE_BAD]),
+                                          ({"to": WRONG_TO, "value": "1"}, [TO_BAD, VALUE_BAD])])
+def test_a_decode_refusal_names_every_mismatch_already_found(data, extra, found):  # mutant: M256, red on e4391c1
+    e = early_refusal({**FX["tx"], **extra, "data": data})
+    why, *rest = e.details["mismatches"]
+    assert why.startswith("calldata does not decode as swapExactIn") and rest == found
+    assert str(e) == "; ".join([why, *found])
+
+
+@pytest.mark.parametrize("data", ["0xdeadbeef", SHORT_BODY, TRAILING])
+def test_an_early_refusal_alone_carries_no_mismatch_list(data):  # pin: as the MCP, refuse(why) alone
+    e = early_refusal({**FX["tx"], "data": data})
+    assert e.details is None and str(e).startswith(("not swapExactIn", "calldata does not decode"))
+
+
 # ---- Base Builder Code (ERC-8021): the exact suffix, on Base only, removed once ---------------
 
 CODE = b"bc_rr7fua1b"
