@@ -346,6 +346,9 @@ FILE_MUTANTS = {
         '    if body.get("chain") != chain or not', '    if not')],
     "TP15 fixture byte changed": [("tests/fixtures/thirdparty-golden.json",
         '"generated": "2026-11-30"', '"generated": "2026-11-31"')],
+    # the redaction vectors are the MCP server's bytes, pinned by the same sha256 in both repositories
+    "M258 scrub fixture byte changed": [("tests/fixtures/scrub-vectors.json",
+        '"_doc": "Shared redaction vectors:', '"_doc": "Shared redaction vectors;')],
     "TP16 nav gap as (p / nav - 1) * 1e4": [("thirdparty.py",
         "        x = (p - nav) * 1e4 / nav\n", "        x = (p / nav - 1) * 1e4\n")],
     "TP17 nav gap adds 0.5 before the boundary test": [("thirdparty.py", _TP_ROUND,

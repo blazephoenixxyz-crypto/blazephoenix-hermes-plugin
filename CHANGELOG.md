@@ -3,6 +3,7 @@
 ## Unreleased
 
 - `verify_calldata` and `quote`: calldata whose `data` is not 0x-prefixed hex bytes (no prefix, a non-hex character, an odd length, empty) is refused as `calldata_mismatch` with the reason `data is not 0x-prefixed hex bytes`, followed by the router and value mismatches already found, as the other early refusals. Before, a missing prefix answered `bad_request` and a non-hex character or an odd length a bare `error`, and the mismatches already found were dropped.
+- Redaction vectors: `tests/fixtures/scrub-vectors.json` now holds the same bytes as `@blazephoenix/mcp` `scripts/fixtures/scrub-vectors.json`, pinned by the same sha256 in both repositories. The two U+2065 vectors (redact and seal) moved into it from a local test; 57 cases.
 - `verify_calldata` and `quote`: a refusal before the fields are read (wrong selector, calldata that does not decode, non-canonical encoding) still names the router and value mismatches already found, in the message and in `details.mismatches` (the early reason first), as `@blazephoenix/mcp` `verifyCalldata`. Before, only the early reason was returned.
 - RPC URLs: plain `http://` is accepted only for a node on this machine (`localhost`, `127.0.0.1`, `[::1]`); any other host needs `https://`, otherwise the chain answers `rpc_required`. Same rule as `@blazephoenix/sdk` `isAllowedRpcUrl`.
 - `verify_calldata` and `quote`: calldata paying the zero address is refused (`calldata_mismatch`), whatever recipient was asked for.

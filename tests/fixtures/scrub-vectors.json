@@ -1,5 +1,5 @@
 {
- "_doc": "Redaction vectors (hermes tests/fixtures/scrub-vectors.json), written to be shared byte for byte with the other BlazePhoenix redactors; @blazephoenix/mcp does not carry a copy yet. layer redact: redact(text, secrets) -> string, or null when the text is withheld. layer seal: seal(text, secrets) -> string, never null.",
+ "_doc": "Shared redaction vectors: identical bytes in @blazephoenix/mcp (scripts/fixtures/scrub-vectors.json) and hermes (tests/fixtures/scrub-vectors.json). layer redact: redact(text, secrets) -> string, or null when the text is withheld. layer seal: seal(text, secrets) -> string, never null.",
  "short": 4,
  "mark": "[redacted]",
  "cases": [
@@ -496,6 +496,24 @@
    ],
    "text": "rpc.example.org:8545/v2/k3yS3cr3tAbCdEf?x=1",
    "expect": "[redacted]"
+  },
+  {
+   "name": "key split by U+2065 (default-ignorable, unassigned)",
+   "layer": "redact",
+   "secrets": [
+    "https://rpc.example.org/v2/k3yS3cr3tAbCdEf"
+   ],
+   "text": "key k3yS3cr\u20653tAbCdEf",
+   "expect": "key [redacted]"
+  },
+  {
+   "name": "seal: url split by U+2065 (default-ignorable, unassigned)",
+   "layer": "seal",
+   "secrets": [
+    "https://rpc.example.org/v2/k3yS3cr3tAbCdEf"
+   ],
+   "text": "symbol rpc.example.org/v2/k3yS3cr\u20653tAbCdEf",
+   "expect": "symbol [redacted]"
   }
  ]
 }

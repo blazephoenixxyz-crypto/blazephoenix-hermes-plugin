@@ -542,28 +542,18 @@ def test_json_rpc_errors_never_echo_the_rpc_key_in_any_written_form(monkeypatch,
     assert gone.lower() not in str(e.value).lower()
 
 
-def test_scrub_vectors_shared_with_the_mcp_server():  # mutants: M80, M210, M211, M212, red on a5092b2
+def test_scrub_vectors_shared_with_the_mcp_server():  # mutants: M80, M210, M211, M212 (red on a5092b2), M255 (red on a91b06c)
     """tests/fixtures/scrub-vectors.json: every expected answer, written by hand, must come out of the
-    redactor. The bytes are pinned so a copy in another BlazePhoenix redactor can be compared."""
+    redactor. The bytes are those of the MCP server's scripts/fixtures/scrub-vectors.json, pinned by the
+    same sha256 there (scripts/test-scrub.mjs): a case added on one side only turns both red."""
     raw = (ROOT / "tests/fixtures/scrub-vectors.json").read_bytes()
     assert __import__("hashlib").sha256(raw).hexdigest() == \
-        "80b933df82b76f5ddc07f17acfcbee3a134d423f5c792693596dcecfa01f903c"   # pinned for every copy
+        "1127bf7ae5b274824cc695a2046ed255e86821edcf34e2a09494d02dbceb7182"   # pinned for every copy
     vec = json.loads(raw)
-    assert (vec["short"], vec["mark"]) == (bp._SHORT, "[redacted]") and len(vec["cases"]) == 55
+    assert (vec["short"], vec["mark"]) == (bp._SHORT, "[redacted]") and len(vec["cases"]) == 57
     got = [(c["name"], (bp._redact if c["layer"] == "redact" else bp.seal)(c["text"], c["secrets"]))
            for c in vec["cases"]]
     assert got == [(c["name"], c["expect"]) for c in vec["cases"]]
-
-
-@pytest.mark.parametrize("layer,text,out", [
-    ("redact", "key k3yS3cr⁥3tAbCdEf", "key [redacted]"),
-    ("seal", "symbol rpc.example.org/v2/k3yS3cr⁥3tAbCdEf", "symbol [redacted]"),
-])
-def test_key_split_by_an_unassigned_default_ignorable_is_removed(layer, text, out):  # mutant: M255, red on a91b06c
-    """U+2065 is default-ignorable but unassigned (neither Cf nor Cc): skipped when text is compared, as
-    every other default-ignorable code point. Local vectors, the same literals as the MCP server's
-    scripts/test-scrub.mjs; the shared fixture changes in both repositories at once."""
-    assert (bp._redact if layer == "redact" else bp.seal)(text, ["https://rpc.example.org/v2/k3yS3cr3tAbCdEf"]) == out
 
 
 def test_scrub_keeps_text_without_any_piece():
