@@ -542,28 +542,19 @@ def test_json_rpc_errors_never_echo_the_rpc_key_in_any_written_form(monkeypatch,
     assert gone.lower() not in str(e.value).lower()
 
 
-def test_scrub_vectors_shared_with_the_mcp_server():  # mutants: M80, M210, M211, M212, red on a5092b2
+def test_scrub_vectors_shared_with_the_mcp_server():  # mutants: M80, M210, M211, M212 (red on a5092b2), M255 (red on a91b06c),
+    # M259-M265 (the letter-escape cases, red on 1982fee), M267-M270 (the literal and the escape path, cases red on f2cbab4)
     """tests/fixtures/scrub-vectors.json: every expected answer, written by hand, must come out of the
-    redactor. The bytes are pinned so a copy in another BlazePhoenix redactor can be compared."""
+    redactor. The bytes are those of the MCP server's scripts/fixtures/scrub-vectors.json, pinned by the
+    same sha256 there (scripts/test-scrub.mjs): a case added on one side only turns both red."""
     raw = (ROOT / "tests/fixtures/scrub-vectors.json").read_bytes()
     assert __import__("hashlib").sha256(raw).hexdigest() == \
-        "80b933df82b76f5ddc07f17acfcbee3a134d423f5c792693596dcecfa01f903c"   # pinned for every copy
+        "7866d98c215dc54930d12881aa28a29384f935d56cc70892ff9ff00a7f410390"   # pinned for every copy
     vec = json.loads(raw)
-    assert (vec["short"], vec["mark"]) == (bp._SHORT, "[redacted]") and len(vec["cases"]) == 55
+    assert (vec["short"], vec["mark"]) == (bp._SHORT, "[redacted]") and len(vec["cases"]) == 74
     got = [(c["name"], (bp._redact if c["layer"] == "redact" else bp.seal)(c["text"], c["secrets"]))
            for c in vec["cases"]]
     assert got == [(c["name"], c["expect"]) for c in vec["cases"]]
-
-
-@pytest.mark.parametrize("layer,text,out", [
-    ("redact", "key k3yS3cr⁥3tAbCdEf", "key [redacted]"),
-    ("seal", "symbol rpc.example.org/v2/k3yS3cr⁥3tAbCdEf", "symbol [redacted]"),
-])
-def test_key_split_by_an_unassigned_default_ignorable_is_removed(layer, text, out):  # mutant: M255, red on a91b06c
-    """U+2065 is default-ignorable but unassigned (neither Cf nor Cc): skipped when text is compared, as
-    every other default-ignorable code point. Local vectors, the same literals as the MCP server's
-    scripts/test-scrub.mjs; the shared fixture changes in both repositories at once."""
-    assert (bp._redact if layer == "redact" else bp.seal)(text, ["https://rpc.example.org/v2/k3yS3cr3tAbCdEf"]) == out
 
 
 def test_scrub_keeps_text_without_any_piece():
@@ -632,13 +623,16 @@ def test_json_rpc_error_short_path_segment_removed_where_it_stands_alone(monkeyp
     assert str(e.value).endswith("invalid key [redacted] for abcdef")
 
 
-def test_json_rpc_error_short_decoded_path_segment_removed(monkeypatch):  # mutant: M72
-    """A segment configured percent-encoded and short once decoded (a%62c is abc) is removed where the
-    node quotes it decoded, under the same stand-alone rule."""
-    monkeypatch.setattr(bp, "_http", lambda *a, **k: {"error": {"message": "invalid key abc for abcdef"}})
+@pytest.mark.parametrize("seg, word", [("a%62c", "abc"),     # a letter escape: the escape skeleton reads it as well
+                                       ("a%2Dc", "a-c"),     # a symbol escape: only the decoded segment is a-c
+                                       ("x%7e1", "x~1")])    # a symbol escape in lower-case hex
+def test_json_rpc_error_short_decoded_path_segment_removed(monkeypatch, seg, word):  # mutant: M72 (a%2Dc, x%7e1 red on 07a6c61)
+    """A segment configured percent-encoded and short once decoded is removed where the node quotes it
+    decoded, under the same stand-alone rule."""
+    monkeypatch.setattr(bp, "_http", lambda *a, **k: {"error": {"message": f"invalid key {word} for {word}def"}})
     with pytest.raises(bp.BPError) as e:
-        bp.rpc("https://node.invalid/v3/a%62c", "eth_chainId", [])
-    assert str(e.value).endswith("invalid key [redacted] for abcdef")
+        bp.rpc(f"https://node.invalid/v3/{seg}", "eth_chainId", [])
+    assert str(e.value).endswith(f"invalid key [redacted] for {word}def")
 
 
 @pytest.mark.parametrize("text", ["https:\\/\\/rpc.invalid\\/v2\\/KEY0123456789abcdef",                # PHP json_encode
