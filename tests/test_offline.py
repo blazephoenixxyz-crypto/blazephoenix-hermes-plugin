@@ -623,13 +623,16 @@ def test_json_rpc_error_short_path_segment_removed_where_it_stands_alone(monkeyp
     assert str(e.value).endswith("invalid key [redacted] for abcdef")
 
 
-def test_json_rpc_error_short_decoded_path_segment_removed(monkeypatch):  # mutant: M72
-    """A segment configured percent-encoded and short once decoded (a%62c is abc) is removed where the
-    node quotes it decoded, under the same stand-alone rule."""
-    monkeypatch.setattr(bp, "_http", lambda *a, **k: {"error": {"message": "invalid key abc for abcdef"}})
+@pytest.mark.parametrize("seg, word", [("a%62c", "abc"),     # a letter escape: the escape skeleton reads it as well
+                                       ("a%2Dc", "a-c"),     # a symbol escape: only the decoded segment is a-c
+                                       ("x%7e1", "x~1")])    # a symbol escape in lower-case hex
+def test_json_rpc_error_short_decoded_path_segment_removed(monkeypatch, seg, word):  # mutant: M72 (a%2Dc, x%7e1 red on 07a6c61)
+    """A segment configured percent-encoded and short once decoded is removed where the node quotes it
+    decoded, under the same stand-alone rule."""
+    monkeypatch.setattr(bp, "_http", lambda *a, **k: {"error": {"message": f"invalid key {word} for {word}def"}})
     with pytest.raises(bp.BPError) as e:
-        bp.rpc("https://node.invalid/v3/a%62c", "eth_chainId", [])
-    assert str(e.value).endswith("invalid key [redacted] for abcdef")
+        bp.rpc(f"https://node.invalid/v3/{seg}", "eth_chainId", [])
+    assert str(e.value).endswith(f"invalid key [redacted] for {word}def")
 
 
 @pytest.mark.parametrize("text", ["https:\\/\\/rpc.invalid\\/v2\\/KEY0123456789abcdef",                # PHP json_encode
