@@ -314,6 +314,7 @@ def _gap(c: str) -> bool:
 
 _HEX, _DEC = frozenset("0123456789abcdefABCDEF"), frozenset("0123456789")
 _ALNUM = frozenset("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+_PART = _HEX | frozenset("#uxX;")   # every character an escape has after its first
 
 
 def _run(s: str, p: int, most: int, digits) -> int:
@@ -324,7 +325,7 @@ def _run(s: str, p: int, most: int, digits) -> int:
     return j
 
 
-def _esc(s: str, i: int) -> tuple:
+def _esc1(s: str, i: int) -> tuple:
     """(c, j) when s[i:j] is %HH, \\uHHHH, &#D; or &#xH; (up to 7 decimal or 6 hex digits) for c, an ASCII
     letter or digit; (None, i) otherwise. Only letters and digits: a symbol keeps its written forms (_FORMS)."""
     if s.startswith("%", i):
@@ -349,14 +350,31 @@ def _esc(s: str, i: int) -> tuple:
     return None, i
 
 
-def _skel(s: str) -> tuple:
+def _esc(s: str, i: int) -> tuple:
+    """_esc1 read through the _gap characters after the escape's first character, as the skeleton skips them
+    anywhere: (c, j) with s[i:j] the whole escape, the characters inside it included; (None, i) otherwise.
+    Linear: the read stops at the first character that is neither _PART nor _gap, so at the next escape."""
+    t, at, k = s[i], [i], i + 1
+    while k < len(s) and len(t) < 10:
+        if s[k] in _PART:
+            t += s[k]
+            at.append(k)
+        elif not _gap(s[k]):
+            break
+        k += 1
+    c, j = _esc1(t, 0)
+    return (None, i) if c is None else (c, at[j - 1] + 1)
+
+
+def _skel(s: str, esc: bool = True) -> tuple:
     """(skeleton, where, end): s without _gap characters, an escaped ASCII letter or digit (_esc) read as
-    itself, lower-cased where the lower case is one character; skeleton[i] stands for s[where[i]:end[i]]."""
+    itself unless esc is False, lower-cased where the lower case is one character; skeleton[i] stands for
+    s[where[i]:end[i]]. esc False is the literal skeleton: gap and case only."""
     out, where, end = [], [], []
     i, n = 0, len(s)
     while i < n:
         c, j = s[i], i + 1
-        if c in "%\\&":
+        if esc and c in "%\\&":
             e, k = _esc(s, i)
             if e is not None:
                 c, j = e, k
@@ -410,54 +428,95 @@ def _split(url: str) -> dict:
             "host": host.lower(), "bare": re.sub(r"^[A-Za-z][A-Za-z0-9+.-]*://", "", url)}
 
 
-def _longs(pieces) -> set:
-    return {k for a in pieces if a for form in _FORMS for f in form(a) for k in [_skel(f)[0]] if len(k) >= _SHORT}
+def _longs(pieces, esc: bool = True) -> set:
+    return {k for a in pieces if a for form in _FORMS for f in form(a) for k in [_skel(f, esc)[0]] if len(k) >= _SHORT}
 
 
-def _cut(text: str, longs: list) -> str:
-    """text with every match of a skeleton in longs replaced, from its first to its last character."""
-    sk, where, end = _skel(text)
+def _put(st: list, hits: list, spans: list) -> None:
+    """st = [text, lo, hi], text[k] standing for source[lo[k]:hi[k]] (None: the source itself), with every
+    hit (a, b) replaced by _MARK; the source span of each hit goes to spans."""
+    text, lo, hi = st
+    if lo is None:
+        lo, hi = list(range(len(text))), list(range(1, len(text) + 1))
+    out, nlo, nhi, last = [], [], [], 0
+    for a, b in hits:
+        src = (lo[a], hi[b - 1])
+        spans.append(src)
+        out += [text[last:a], _MARK]
+        nlo += lo[last:a] + [src[0]] * len(_MARK)
+        nhi += hi[last:a] + [src[1]] * len(_MARK)
+        last = b
+    st[:] = ["".join(out) + text[last:], nlo + lo[last:], nhi + hi[last:]]
+
+
+def _cut(st: list, longs: list, esc: bool, spans: list) -> None:
+    """Every match of a skeleton in longs replaced in st (_put), from its first to its last character."""
+    sk, where, end = _skel(st[0], esc)
     for f in longs:
         hits, i = [], sk.find(f)
         while i >= 0:
             hits.append((where[i], end[i + len(f) - 1]))
             i = sk.find(f, i + len(f))
         if hits:
-            out, last = [], 0
-            for a, b in hits:
-                out += [text[last:a], _MARK]
-                last = b
-            text = "".join(out) + text[last:]
-            sk, where, end = _skel(text)
-    return text
+            _put(st, hits, spans)
+            sk, where, end = _skel(st[0], esc)
 
 
-def _alone(text: str, k: str) -> str:
-    """text with every match of the skeleton k replaced where it stands alone: no [A-Za-z0-9] in text just
-    before its first or just after its last character."""
-    sk, where, end = _skel(text)
-    out, last, i = [], 0, sk.find(k)
+def _alone(st: list, k: str, esc: bool, spans: list) -> None:
+    """Every match of the skeleton k replaced in st (_put) where it stands alone: no [A-Za-z0-9] in the text
+    just before its first or just after its last character."""
+    text = st[0]
+    sk, where, end = _skel(text, esc)
+    hits, i = [], sk.find(k)
     while i >= 0:
         a, b = where[i], end[i + len(k) - 1]
         if not any(0 <= j < len(text) and text[j].isascii() and text[j].isalnum() for j in (a - 1, b)):
-            out += [text[last:a], _MARK]
-            last, i = b, sk.find(k, i + len(k))
+            hits.append((a, b))
+            i = sk.find(k, i + len(k))
         else:
             i = sk.find(k, i + 1)
-    return "".join(out) + text[last:]
+    if hits:
+        _put(st, hits, spans)
 
 
 def _order(keys) -> list:
     return sorted(keys, key=lambda k: (-len(k), k))
 
 
+def _hide(text: str, keys: dict) -> str:
+    """text with what both paths take out replaced by _MARK. keys[esc] = (longs, shorts): the literal path (esc
+    False, the skeleton without escapes read) and the escape path (esc True) each run _cut on longs and _alone
+    on each short, on the whole text, and give the source spans they cut; spans that overlap are joined (one
+    _MARK), spans that only touch are not. So reading escapes never loses a literal match."""
+    spans = []
+    for esc, (longs, shorts) in keys.items():
+        st = [text, None, None]
+        _cut(st, longs, esc, spans)
+        for k in shorts:
+            _alone(st, k, esc, spans)
+    out, last, a, b = [], 0, 0, -1
+    for x, y in sorted(spans):
+        if x < b:
+            b = max(b, y)
+            continue
+        if b >= 0:
+            out += [text[last:a], _MARK]
+            last = b
+        a, b = x, y
+    if b >= 0:
+        out += [text[last:a], _MARK]
+        last = b
+    return "".join(out) + text[last:]
+
+
 def _redact(text: str, secrets: list) -> str | None:
     """Text with every piece of every URL in secrets taken out, in every written form (_FORMS, and base64
-    of the user info), compared on the skeleton (_skel). Pieces: the URL, without scheme, netloc, host, path,
-    query, each query value, user, password, fragment, each path segment. A path segment under _SHORT is
-    removed only where it stands alone (not inside a longer word). None when a query value, user,
-    password or fragment is under _SHORT: it cannot be removed safely, so the caller drops the text."""
-    longs, shorts = set(), set()
+    of the user info), compared on the skeleton (_skel), with escapes read and as written (_hide). Pieces:
+    the URL, without scheme, netloc, host, path, query, each query value, user, password, fragment, each
+    path segment. A path segment under _SHORT is removed only where it stands alone (not inside a longer
+    word). None when a query value, user, password or fragment is under _SHORT: it cannot be removed
+    safely, so the caller drops the text."""
+    longs, shorts = {False: set(), True: set()}, {False: set(), True: set()}
     for url in secrets:
         p = _split(url)
         creds = []
@@ -471,17 +530,16 @@ def _redact(text: str, secrets: list) -> str | None:
             return None
         segs = [s for s in p["path"].split("/") if s]
         segs += [urllib.parse.unquote(s) for s in segs]
-        longs |= _longs([url, p["bare"], p["netloc"], p["host"], p["path"], p["query"], *creds, *segs])
-        if p["at"]:   # an Authorization: Basic header the node may print back
-            raw = f"{urllib.parse.unquote(p['user'])}:{urllib.parse.unquote(p['pw'])}".encode()
-            basics = [base64.b64encode(raw).decode(), base64.urlsafe_b64encode(raw).decode()]
-            # F5: base64 or base64url, padded or not, each in every _FORMS spelling (%-encoded, JSON, HTML)
-            longs |= _longs(basics + [b.rstrip("=") for b in basics])
-        shorts |= {s for s in segs if 0 < len(_skel(s)[0]) < _SHORT}
-    text = _cut(text, _order(longs))
-    for p in sorted(shorts, key=lambda s: (-len(_skel(s)[0]), _skel(s)[0], s)):
-        text = _alone(text, _skel(p)[0])
-    return text
+        for esc in (False, True):
+            longs[esc] |= _longs([url, p["bare"], p["netloc"], p["host"], p["path"], p["query"], *creds, *segs], esc)
+            if p["at"]:   # an Authorization: Basic header the node may print back
+                raw = f"{urllib.parse.unquote(p['user'])}:{urllib.parse.unquote(p['pw'])}".encode()
+                basics = [base64.b64encode(raw).decode(), base64.urlsafe_b64encode(raw).decode()]
+                # F5: base64 or base64url, padded or not, each in every _FORMS spelling (%-encoded, JSON, HTML)
+                longs[esc] |= _longs(basics + [b.rstrip("=") for b in basics], esc)
+            shorts[esc] |= {s for s in segs if 0 < len(_skel(s, esc)[0]) < _SHORT}
+    return _hide(text, {esc: (_order(longs[esc]), [_skel(p, esc)[0] for p in sorted(
+        shorts[esc], key=lambda s: (-len(_skel(s, esc)[0]), _skel(s, esc)[0], s))]) for esc in (False, True)})
 
 
 def _scrub(text: str, secret: str) -> str | None:
@@ -495,20 +553,20 @@ def seal(obj, secrets=None):
     """obj (dict, list, str) with every configured RPC URL taken out of every string: the URL whole, without
     its scheme, and host with path (and query), in the forms F0-F4. Never a lone piece, so a chain name that
     is also a path segment stays; never withholds. The last check on every answer the tools give."""
-    longs = set()
+    pieces = []
     for url in _secrets() if secrets is None else secrets:
         p = _split(url)
         if p["host"]:
-            longs |= _longs([url, p["bare"]])
+            pieces += [url, p["bare"]]
             for np in (p["netloc"] + p["path"], p["netloc"].rpartition("@")[2] + p["path"]):   # with and without user info
-                longs |= _longs([np, *([f"{np}?{p['query']}"] if p["query"] else [])])
-    if not longs:
+                pieces += [np, *([f"{np}?{p['query']}"] if p["query"] else [])]
+    keys = {esc: (_order(_longs(pieces, esc)), []) for esc in (False, True)}
+    if not any(longs for longs, _ in keys.values()):
         return obj
-    longs = _order(longs)
 
     def walk(o):
         if isinstance(o, str):
-            return _cut(o, longs)
+            return _hide(o, keys)
         if isinstance(o, dict):
             return {k: walk(v) for k, v in o.items()}
         return [walk(v) for v in o] if isinstance(o, (list, tuple)) else o
