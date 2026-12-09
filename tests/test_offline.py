@@ -330,6 +330,32 @@ def test_hook_gate_copy_equals_the_router_source():  # mutants: M244 (delta mask
         "if (BPC.hookRunsInSwap(leg.hooks) && hub.hookPaused(leg.hooks)) revert RouterE(9);"]
 
 
+def _workflow_triggers(text):
+    """The event names under a workflow's top-level `on:` key (block or inline list form)."""
+    lines = text.splitlines()
+    (i,) = [n for n, line in enumerate(lines) if re.match(r"on:", line)]
+    inline = lines[i][3:].split("#")[0].strip()
+    if inline:
+        return set(re.findall(r"[a-z_]+", inline))
+    block = []
+    for line in lines[i + 1:]:
+        if line.strip() and not line.startswith((" ", "#")):
+            break
+        block.append(line)
+    return set(re.findall(r"^  ([a-z_]+):", "\n".join(block), re.M))
+
+
+def test_the_bp_dex_parity_check_runs_on_a_schedule_never_on_a_pull_request():  # mutants: M271 M272 M273 M274
+    """tests/test_dex_parity.py reads bp-dex over the network. A pull request's checks stay offline: the vendored
+    copy is checked against the fixture above on every pull request, and against bp-dex itself on a schedule
+    or by hand (workflow_dispatch)."""
+    flows = {p.name: p.read_text() for p in (ROOT / ".github/workflows").glob("*.y*ml")}
+    networked = {n for n, t in flows.items() if "BLAZEPHOENIX_DEX_SRC" in t or "test_dex_parity" in t}
+    assert networked == {"dex-parity.yml"}
+    assert _workflow_triggers(flows["dex-parity.yml"]) == {"schedule", "workflow_dispatch"}
+    assert "pull_request" in _workflow_triggers(flows["ci.yml"])   # the offline jobs still run on every pull request
+
+
 @pytest.mark.parametrize("theta", [
     None,   # today's table: kinds 4 and 8 only
     # synthetic tables, so each clause of the dispatch decides a kind: 0 singleton only, 2 reserves+singleton,

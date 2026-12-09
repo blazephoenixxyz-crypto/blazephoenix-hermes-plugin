@@ -1,0 +1,31 @@
+name: dex-parity
+
+# bp.py copies the Router's V4 hook gate from bp-dex: red when bp-dex main no longer has the vendored lines.
+# This reads bp-dex over the network, so it runs on a schedule or by hand, not on pull requests; on every
+# pull request, ci.yml checks the copy in bp.py against the vendored lines (tests/test_offline.py), offline.
+on:
+  schedule:
+    - cron: "23 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  dex-parity:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14.10"
+      - run: python -m pip install -r tests/requirements.txt
+      - env:
+          BLAZEPHOENIX_DEX_SRC: https://raw.githubusercontent.com/blazephoenixxyz-crypto/Blaze-Phoenix-Dex/main
+        shell: bash   # bash -eo pipefail: without it `pytest | tee` hides a pytest failure behind tee's exit 0
+        run: |
+          python -m pytest tests/test_dex_parity.py -q -rs | tee pytest.out
+          ! grep -Eq "[0-9]+ skipped" pytest.out
