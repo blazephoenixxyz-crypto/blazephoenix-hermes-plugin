@@ -533,6 +533,17 @@ def test_scrub_vectors_shared_with_the_mcp_server():  # mutants: M80, M210, M211
     assert got == [(c["name"], c["expect"]) for c in vec["cases"]]
 
 
+@pytest.mark.parametrize("layer,text,out", [
+    ("redact", "key k3yS3cr⁥3tAbCdEf", "key [redacted]"),
+    ("seal", "symbol rpc.example.org/v2/k3yS3cr⁥3tAbCdEf", "symbol [redacted]"),
+])
+def test_key_split_by_an_unassigned_default_ignorable_is_removed(layer, text, out):  # mutant: M255, red on a91b06c
+    """U+2065 is default-ignorable but unassigned (neither Cf nor Cc): skipped when text is compared, as
+    every other default-ignorable code point. Local vectors, the same literals as the MCP server's
+    scripts/test-scrub.mjs; the shared fixture changes in both repositories at once."""
+    assert (bp._redact if layer == "redact" else bp.seal)(text, ["https://rpc.example.org/v2/k3yS3cr3tAbCdEf"]) == out
+
+
 def test_scrub_keeps_text_without_any_piece():
     """Text that holds no piece of the URL comes back unchanged (no over-redaction)."""
     text = "execution reverted: insufficient funds for gas * price + value (header 0x1)"
