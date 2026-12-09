@@ -602,17 +602,20 @@ def verify_swap(cid: int, tx: dict, *, token_in: str, token_out: str, amount_in:
         bad.append(f"to {tx.get('to')} is not the {c['name']} Router {c['router']}")
     if int(str(tx.get("value", "0")), 0) != 0:
         bad.append("value must be 0 for swapExactIn")
+
+    def early(why):   # a refusal before the fields are read (selector, decoding) still names those already found
+        return BPError("calldata_mismatch", "; ".join([why, *bad]), {"mismatches": [why, *bad]} if bad else None)
     data = _hex(tx.get("data", ""))
     sfx = BUILDER_SUFFIX.get(cid, b"")
     tagged = bool(sfx) and data.endswith(sfx)
     if tagged:   # the exact suffix, at the end, removed once; what is left must decode strictly
         data = data[:-len(sfx)]
     if data[:4].hex() != SEL_SWAP:
-        raise BPError("calldata_mismatch", f"not swapExactIn calldata (selector {data[:4].hex()})")
+        raise early(f"not swapExactIn calldata (selector {data[:4].hex()})")
     try:
         r, amt, mn, to, dl = abi_decode(SWAP_IN, data[4:])
     except BPError as e:
-        raise BPError("calldata_mismatch", f"calldata does not decode as swapExactIn: {e}") from None
+        raise early(f"calldata does not decode as swapExactIn: {e}") from None
     now = int(time.time()) if now is None else now
     if amt != amount_in:
         bad.append(f"amountIn {amt} != {amount_in}")
