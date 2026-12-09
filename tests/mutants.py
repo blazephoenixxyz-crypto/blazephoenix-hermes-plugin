@@ -100,6 +100,8 @@ MUTANTS = {
     "M255 U+2065 not skipped when text is compared": ("(0x2065, 0x2065), ", ""),
     "M256 early refusal drops the mismatches already found": (
         '"; ".join([why, *bad]), {"mismatches": [why, *bad]} if bad else None)', 'why)'),
+    "M257 data that is not hex drops the mismatches already found": (
+        'raise early("data is not 0x-prefixed hex bytes") from None', "raise"),
     "M83 via revert text not scrubbed": ('clean = _scrub(v["reason"], url)', 'clean = v["reason"]'),
     "M84 answers not sealed": ("for url in _secrets() if secrets is None else secrets:", "for url in []:"),
     "M85 seal removes lone pieces": ("longs |= _longs([np, *(", 'longs |= _longs([np, *np.split("/"), *('),
