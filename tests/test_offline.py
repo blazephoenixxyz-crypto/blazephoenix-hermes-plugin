@@ -7,6 +7,7 @@ import json
 import pathlib
 import random
 import re
+import socket
 import sys
 import time
 
@@ -31,6 +32,25 @@ def _no_provider_network(monkeypatch):
     def refuse(url, headers, timeout_s):
         raise OSError("offline test: no provider network")
     monkeypatch.setattr(bp._tp(), "http_get", refuse)
+
+
+@pytest.fixture(autouse=True)
+def _no_socket(monkeypatch):
+    """No test here opens a connection. Name resolution and connect are refused and recorded, and a test
+    that tried fails at teardown even when the code under test swallowed the refusal (read_exact turns a
+    failed read into None, so a refusal alone would stay green)."""
+    tried = []
+
+    def refuse(name):
+        def call(*a, **k):
+            tried.append(f"{name}{a[1:2] if name == 'connect' else a[:1]}")
+            raise OSError("offline test: no network")
+        return call
+    monkeypatch.setattr(socket, "getaddrinfo", refuse("getaddrinfo"))
+    monkeypatch.setattr(socket, "create_connection", refuse("create_connection"))
+    monkeypatch.setattr(socket.socket, "connect", refuse("connect"))
+    yield tried
+    assert not tried, f"offline test reached for the network: {tried}"
 
 
 def verify(tx=None, **kw):
@@ -464,11 +484,13 @@ def test_rpc_url_accepts_https_and_a_local_http_node(monkeypatch, url):
     assert bp.rpc_url(10) == url.strip()
 
 
-def test_network_errors_never_echo_the_rpc_url(monkeypatch):
+def test_network_errors_never_echo_the_rpc_url(monkeypatch, _no_socket):
     secret = "https://node.invalid/v1/SECRET-KEY-123"
     with pytest.raises(bp.BPError) as e:
         bp.rpc(secret, "eth_chainId", [])
     assert "SECRET" not in str(e.value) and "node.invalid" not in str(e.value)
+    assert _no_socket   # the real transport ran and the guard's refusal was its failure: expected here
+    _no_socket.clear()
 
 
 @pytest.mark.parametrize("secret, echo", [
@@ -827,6 +849,7 @@ def _quote(monkeypatch, *, can_execute, min_out, hosted_verdict, server, tx=None
         dec["txError"] = {"code": "not_executable", "message": "route cannot execute now"}
     monkeypatch.setenv("BLAZEPHOENIX_RPC_BASE", "https://node.invalid")
     monkeypatch.setattr(bp, "rpc", _node)
+    monkeypatch.setattr(bp, "read_exact", lambda *a, **k: None)   # no dry-run: never reach node.invalid
     monkeypatch.setattr(bp, "_round", lambda *a: (REQ, pv, dec))
     monkeypatch.setattr(bp.time, "time", lambda: NOW)
     return bp.quote("base", TIN, TOUT, str(AMT), recipient=RCP, min_out=min_out)
