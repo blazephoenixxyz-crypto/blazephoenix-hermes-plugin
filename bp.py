@@ -605,7 +605,10 @@ def verify_swap(cid: int, tx: dict, *, token_in: str, token_out: str, amount_in:
 
     def early(why):   # a refusal before the fields are read (selector, decoding) still names those already found
         return BPError("calldata_mismatch", "; ".join([why, *bad]), {"mismatches": [why, *bad]} if bad else None)
-    data = _hex(tx.get("data", ""))
+    try:
+        data = _hex(tx.get("data", ""))
+    except (BPError, ValueError):   # no 0x prefix, a non-hex character, an odd length: the input is not echoed
+        raise early("data is not 0x-prefixed hex bytes") from None
     sfx = BUILDER_SUFFIX.get(cid, b"")
     tagged = bool(sfx) and data.endswith(sfx)
     if tagged:   # the exact suffix, at the end, removed once; what is left must decode strictly

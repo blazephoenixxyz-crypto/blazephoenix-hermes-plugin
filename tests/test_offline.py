@@ -792,6 +792,28 @@ def test_an_early_refusal_alone_carries_no_mismatch_list(data):  # pin: as the M
     assert e.details is None and str(e).startswith(("not swapExactIn", "calldata does not decode"))
 
 
+# Data that is not 0x-prefixed hex bytes: no prefix, a non-hex character, an odd length, empty, null.
+NOT_HEX = ["deadbeef", "0xzz", "0x" + bp.SEL_SWAP + "0", "", None]
+NOT_HEX_WHY = "data is not 0x-prefixed hex bytes"
+
+
+@pytest.mark.parametrize("data", NOT_HEX)
+@pytest.mark.parametrize("extra, found", [({"to": WRONG_TO}, [TO_BAD]), ({"value": "1"}, [VALUE_BAD]),
+                                          ({"to": WRONG_TO, "value": "1"}, [TO_BAD, VALUE_BAD])])
+def test_data_that_is_not_hex_names_every_mismatch_already_found(data, extra, found):  # mutant: M257, red on 713e18c
+    """The data is read after the Router and the value: a refusal there keeps what was already found,
+    as the selector and decode refusals do. The input is not echoed."""
+    e = early_refusal({**FX["tx"], **extra, "data": data})
+    assert e.details == {"mismatches": [NOT_HEX_WHY, *found]}
+    assert str(e) == "; ".join([NOT_HEX_WHY, *found])
+
+
+@pytest.mark.parametrize("data", NOT_HEX)
+def test_data_that_is_not_hex_alone_carries_no_mismatch_list(data):  # pin: one code, never a bare ValueError
+    e = early_refusal({**FX["tx"], "data": data})
+    assert e.details is None and str(e) == NOT_HEX_WHY
+
+
 # ---- Base Builder Code (ERC-8021): the exact suffix, on Base only, removed once ---------------
 
 CODE = b"bc_rr7fua1b"
