@@ -364,6 +364,15 @@ FILE_MUTANTS = {
     # the redaction vectors are the MCP server's bytes, pinned by the same sha256 in both repositories
     "M258 scrub fixture byte changed": [("tests/fixtures/scrub-vectors.json",
         '"_doc": "Shared redaction vectors:', '"_doc": "Shared redaction vectors;')],
+    # the bp-dex parity check reads the network: on a schedule or by hand, never on a pull request
+    "M271 dex-parity back on pull requests": [(".github/workflows/dex-parity.yml",
+        "  workflow_dispatch:\n", "  workflow_dispatch:\n  pull_request:\n")],
+    "M272 dex-parity schedule dropped": [(".github/workflows/dex-parity.yml",
+        '  schedule:\n    - cron: "23 5 * * *"\n', "")],
+    "M273 offline job also runs the parity check": [(".github/workflows/ci.yml",
+        "tests/test_offline.py tests/test_find.py tests/test_thirdparty.py",
+        "tests/test_offline.py tests/test_find.py tests/test_thirdparty.py tests/test_dex_parity.py")],
+    "M274 offline jobs dropped from pull requests": [(".github/workflows/ci.yml", "  pull_request:\n", "")],
     "TP16 nav gap as (p / nav - 1) * 1e4": [("thirdparty.py",
         "        x = (p - nav) * 1e4 / nav\n", "        x = (p / nav - 1) * 1e4\n")],
     "TP17 nav gap adds 0.5 before the boundary test": [("thirdparty.py", _TP_ROUND,
