@@ -312,17 +312,61 @@ def _gap(c: str) -> bool:
     return c.isspace() or unicodedata.category(c) in ("Cc", "Cf", "Cs") or any(a <= ord(c) <= b for a, b in _IGNORABLE)
 
 
+_HEX, _DEC = frozenset("0123456789abcdefABCDEF"), frozenset("0123456789")
+_ALNUM = frozenset("0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+
+
+def _run(s: str, p: int, most: int, digits) -> int:
+    """The end of the run of up to most characters of digits in s from p."""
+    j = p
+    while j < len(s) and j - p < most and s[j] in digits:
+        j += 1
+    return j
+
+
+def _esc(s: str, i: int) -> tuple:
+    """(c, j) when s[i:j] is %HH, \\uHHHH, &#D; or &#xH; (up to 7 decimal or 6 hex digits) for c, an ASCII
+    letter or digit; (None, i) otherwise. Only letters and digits: a symbol keeps its written forms (_FORMS)."""
+    if s.startswith("%", i):
+        p, base = i + 1, 16
+        j = stop = _run(s, p, 2, _HEX)
+        ok = j - p == 2
+    elif s.startswith("\\u", i):
+        p, base = i + 2, 16
+        j = stop = _run(s, p, 4, _HEX)
+        ok = j - p == 4
+    elif s.startswith("&#", i):
+        hexa = s[i + 2:i + 3] in ("x", "X")
+        p, base = (i + 3, 16) if hexa else (i + 2, 10)
+        j = _run(s, p, 6 if hexa else 7, _HEX if hexa else _DEC)
+        ok, stop = j > p and s.startswith(";", j), j + 1
+    else:
+        return None, i
+    if ok:
+        v = int(s[p:j], base)
+        if v < 128 and chr(v) in _ALNUM:
+            return chr(v), stop
+    return None, i
+
+
 def _skel(s: str) -> tuple:
-    """(skeleton, where): s without _gap characters, lower-cased where the lower case is one character;
-    where[i] is the index in s of skeleton[i]."""
-    out, where = [], []
-    for i, c in enumerate(s):
-        if _gap(c):
-            continue
-        low = c.lower()
-        out.append(low if len(low) == 1 else c)
-        where.append(i)
-    return "".join(out), where
+    """(skeleton, where, end): s without _gap characters, an escaped ASCII letter or digit (_esc) read as
+    itself, lower-cased where the lower case is one character; skeleton[i] stands for s[where[i]:end[i]]."""
+    out, where, end = [], [], []
+    i, n = 0, len(s)
+    while i < n:
+        c, j = s[i], i + 1
+        if c in "%\\&":
+            e, k = _esc(s, i)
+            if e is not None:
+                c, j = e, k
+        if not _gap(c):
+            low = c.lower()
+            out.append(low if len(low) == 1 else c)
+            where.append(i)
+            end.append(j)
+        i = j
+    return "".join(out), where, end
 
 
 def _json(s: str) -> list:
@@ -372,11 +416,11 @@ def _longs(pieces) -> set:
 
 def _cut(text: str, longs: list) -> str:
     """text with every match of a skeleton in longs replaced, from its first to its last character."""
-    sk, where = _skel(text)
+    sk, where, end = _skel(text)
     for f in longs:
         hits, i = [], sk.find(f)
         while i >= 0:
-            hits.append((where[i], where[i + len(f) - 1] + 1))
+            hits.append((where[i], end[i + len(f) - 1]))
             i = sk.find(f, i + len(f))
         if hits:
             out, last = [], 0
@@ -384,17 +428,17 @@ def _cut(text: str, longs: list) -> str:
                 out += [text[last:a], _MARK]
                 last = b
             text = "".join(out) + text[last:]
-            sk, where = _skel(text)
+            sk, where, end = _skel(text)
     return text
 
 
 def _alone(text: str, k: str) -> str:
     """text with every match of the skeleton k replaced where it stands alone: no [A-Za-z0-9] in text just
     before its first or just after its last character."""
-    sk, where = _skel(text)
+    sk, where, end = _skel(text)
     out, last, i = [], 0, sk.find(k)
     while i >= 0:
-        a, b = where[i], where[i + len(k) - 1] + 1
+        a, b = where[i], end[i + len(k) - 1]
         if not any(0 <= j < len(text) and text[j].isascii() and text[j].isalnum() for j in (a - 1, b)):
             out += [text[last:a], _MARK]
             last, i = b, sk.find(k, i + len(k))

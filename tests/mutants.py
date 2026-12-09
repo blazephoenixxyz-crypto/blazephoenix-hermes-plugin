@@ -109,8 +109,9 @@ MUTANTS = {
     "M87 short threshold lowered": ("_SHORT = 4 ", "_SHORT = 3 "),
     "M88 revert text cut before the scrub": ('decode("utf-8", "replace") if t == "string"', 'decode("utf-8", "replace")[:200] if t == "string"'),
     "M89 slash-escaped JSON form missing": (r'forms += [j, j.replace("/", "\\/")]', "forms += [j]"),
-    "M90 short segments compared on raw text": ("sk, where = _skel(text)\n    out, last, i = [], 0, sk.find(k)",
-                                                "sk, where = text.lower(), list(range(len(text)))\n    out, last, i = [], 0, sk.find(k)"),
+    "M90 short segments compared on raw text": ("sk, where, end = _skel(text)\n    out, last, i = [], 0, sk.find(k)",
+                                                "sk, where, end = text.lower(), list(range(len(text))), list(range(1, len(text) + 1))\n"
+                                                "    out, last, i = [], 0, sk.find(k)"),
     "M91 seal needs the user info": ('for np in (p["netloc"] + p["path"], p["netloc"].rpartition("@")[2] + p["path"]):', 'for np in (p["netloc"] + p["path"],):'),
     "M92 revert text not cut": ('v["reason"] = _capped(clean) if clean', 'v["reason"] = clean if clean'),
     "M93 revert text not cut once the frame is scrubbed": ("return reason[:len(_ERROR_HEAD) + REVERT_TEXT + 1]", "return reason"),
@@ -257,6 +258,15 @@ MUTANTS = {
     "M211 base64url user info missing": (", base64.urlsafe_b64encode(raw).decode()]", "]"),
     "M212 base64 user info outside _FORMS": ('longs |= _longs(basics + [b.rstrip("=") for b in basics])',
                                              'longs |= {_skel(b)[0] for b in basics + [b.rstrip("=") for b in basics]}'),
+    # an escaped ASCII letter or digit (%HH, \uHHHH, &#D;, &#xH;) is read as itself when text is compared (_esc)
+    "M259 escaped letters compared as written": ('        if c in "%\\\\&":\n', "        if False:\n"),
+    "M260 percent-escaped letters compared as written": ('    if s.startswith("%", i):\n', "    if False:\n"),
+    "M261 unicode-escaped letters compared as written": ('    elif s.startswith("\\\\u", i):\n', "    elif False:\n"),
+    "M262 numeric html entities compared as written": ('    elif s.startswith("&#", i):\n', "    elif False:\n"),
+    "M263 upper-case hex digits not read": ('_HEX, _DEC = frozenset("0123456789abcdefABCDEF")', '_HEX, _DEC = frozenset("0123456789abcdef")'),
+    "M264 hex html entity read as decimal": ('hexa = s[i + 2:i + 3] in ("x", "X")', "hexa = False"),
+    "M265 match ends where its last escape starts": ("hits.append((where[i], end[i + len(f) - 1]))",
+                                                     "hits.append((where[i], where[i + len(f) - 1] + 1))"),
     # the Router's V4 hook gate (RouterE(9)), copied from bp-dex and pinned by tests/fixtures/router-hook-gate.json
     "M240 V4 hook that returns deltas accepted": ("        if int(hook, 16) & HOOK_DELTA_FLAGS:\n", "        if False:\n"),
     "M241 hook gate on every kind": ("if int(leg[1], 16) != 0 and runs_v4(leg[2])]", "if int(leg[1], 16) != 0]"),
