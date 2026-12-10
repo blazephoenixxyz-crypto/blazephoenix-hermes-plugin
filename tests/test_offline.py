@@ -569,15 +569,17 @@ def test_json_rpc_errors_never_echo_the_rpc_key_in_any_written_form(monkeypatch,
 
 
 def test_scrub_vectors_shared_with_the_mcp_server():  # mutants: M80, M210, M211, M212 (red on a5092b2), M255 (red on a91b06c),
-    # M259-M265 (the letter-escape cases, red on 1982fee), M267-M270 (the literal and the escape path, cases red on f2cbab4)
+    # M259-M265 (the letter-escape cases, red on 1982fee), M267-M270 (the literal and the escape path, cases red on f2cbab4),
+    # M275-M285 (Basic credentials in every byte sequence a client sends, and the Authorization value whatever it holds:
+    # the 18 cases after 'key written twice in a row', red on 45fb55a except the controls)
     """tests/fixtures/scrub-vectors.json: every expected answer, written by hand, must come out of the
     redactor. The bytes are those of the MCP server's scripts/fixtures/scrub-vectors.json, pinned by the
     same sha256 there (scripts/test-scrub.mjs): a case added on one side only turns both red."""
     raw = (ROOT / "tests/fixtures/scrub-vectors.json").read_bytes()
     assert __import__("hashlib").sha256(raw).hexdigest() == \
-        "7866d98c215dc54930d12881aa28a29384f935d56cc70892ff9ff00a7f410390"   # pinned for every copy
+        "736aea8c016dd516b733442597f876614125e9dbdd0e8f79594f9c92b28ea74e"   # pinned for every copy
     vec = json.loads(raw)
-    assert (vec["short"], vec["mark"]) == (bp._SHORT, "[redacted]") and len(vec["cases"]) == 74
+    assert (vec["short"], vec["mark"]) == (bp._SHORT, "[redacted]") and len(vec["cases"]) == 92
     got = [(c["name"], (bp._redact if c["layer"] == "redact" else bp.seal)(c["text"], c["secrets"]))
            for c in vec["cases"]]
     assert got == [(c["name"], c["expect"]) for c in vec["cases"]]
