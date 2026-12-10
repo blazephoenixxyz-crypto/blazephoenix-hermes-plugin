@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 1.1.0 (2026-12-10)
+
+Tag `v1.1.0` is commit `0af6eb613402013f17f48076e42dd10792b8acf1`, the commit the Hermes plugin catalog pins as 1.1.0; its `plugin.yaml` says `version: "1.1.0"`. This section was written after that commit, so the tagged tree still lists these changes under "Unreleased"; the GitHub release v1.1.0 carries the same notes.
+
 - `verify_calldata` and `quote`: calldata whose `data` is not 0x-prefixed hex bytes (no prefix, a non-hex character, an odd length, empty) is refused as `calldata_mismatch` with the reason `data is not 0x-prefixed hex bytes`, followed by the router and value mismatches already found, as the other early refusals. Before, a missing prefix answered `bad_request` and a non-hex character or an odd length a bare `error`, and the mismatches already found were dropped.
 - Redaction: node text loses every piece of a configured RPC URL (whole, without its scheme, host, path, query values, user, password, fragment, path segments) in each of these forms: as configured; with its reserved characters percent-encoded or decoded; JSON-escaped (non-ASCII as written or as `\uXXXX`, slashes as written or escaped); HTML-escaped; in any letter case; split by an invisible character; with any of its letters or digits written as `%XX`, `\uXXXX`, `&#NN;` or `&#xHH;` (hex digits in either case); and as a Basic credential, `user:password` in base64 or base64url, padded or not, in each of the same forms. When a credential is too short to remove safely, the node's text is dropped. Text redacted before stays redacted: each text is matched both as written and with its escapes read, and what either finds is taken out; an escape is read through invisible characters inside it as well.
 - Redaction vectors: `tests/fixtures/scrub-vectors.json` holds the same bytes as `@blazephoenix/mcp` `scripts/fixtures/scrub-vectors.json`, pinned by the same sha256 in both repositories; 74 cases, the two U+2065 cases (redact and seal) among them.
