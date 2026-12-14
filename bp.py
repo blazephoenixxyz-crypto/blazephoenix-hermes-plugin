@@ -483,17 +483,24 @@ def _order(keys) -> list:
     return sorted(keys, key=lambda k: (-len(k), k))
 
 
-def _hide(text: str, keys: dict) -> str:
+def _hide(text: str, keys: dict, spans=None) -> str:
     """text with what both paths take out replaced by _MARK. keys[esc] = (longs, shorts): the literal path (esc
     False, the skeleton without escapes read) and the escape path (esc True) each run _cut on longs and _alone
     on each short, on the whole text, and give the source spans they cut; spans that overlap are joined (one
-    _MARK), spans that only touch are not. So reading escapes never loses a literal match."""
-    spans = []
+    _MARK), spans that only touch are not. So reading escapes never loses a literal match. spans: source
+    spans found before, taken out as well (_join)."""
+    spans = list(spans or [])
     for esc, (longs, shorts) in keys.items():
         st = [text, None, None]
         _cut(st, longs, esc, spans)
         for k in shorts:
             _alone(st, k, esc, spans)
+    return _join(text, spans)
+
+
+def _join(text: str, spans: list) -> str:
+    """text with every span replaced by _MARK; spans that overlap are joined (one _MARK), spans that only
+    touch are not."""
     out, last, a, b = [], 0, 0, -1
     for x, y in sorted(spans):
         if x < b:
@@ -552,26 +559,36 @@ def _unbase64(t: str) -> bytes | None:
     return base64.b64decode(s + "=" * (-len(s) % 4))
 
 
-# The value of an Authorization header (any header name ending in it): an auth-param list (Digest and the
-# like), or one token. Explicit ASCII classes only, so the MCP server's regex is this one.
+# The value of an Authorization header (any header name ending in it): a list of one or more auth-params
+# (Digest and the like) and what follows it up to the next gap, or one token. An auth-param: a name, '='
+# (spaces before it, or after it when a quote follows: a padded base64 token then a word is no
+# parameter), then a quoted value (quoted pairs read), the same quoted value as JSON
+# writes it (\"...\"), or a token. Explicit ASCII classes only, so the MCP server's regex is this one;
+# no two ways to match the same text, so no backtracking blow-up.
 _C = r"""(?:[^ \t\r\n"'<>\\]|\\[^ \t\r\n"'<>\\])+"""
-_P = r"""[A-Za-z0-9!#$%&*+.^_`|~-]+=(?:"[^"\r\n]*"|[^ \t\r\n",]*)"""
+_P = r"""[A-Za-z0-9!#$%&*+.^_`|~-]+(?:[ \t]+=[ \t]*|=(?:[ \t]+(?=\\?"))?)(?:"(?:[^"\\\r\n]|\\[^\r\n])*"|\\"(?:[^"\\\r\n]|\\[^"\r\n])*\\"|[^ \t\r\n",]*)"""
 _AUTH = re.compile(r"""(^|[^A-Za-z0-9_-])([A-Za-z0-9_-]*authorization\\?["']?[ \t]*[:=][ \t]*\\?["']?)"""
-                   r"""([A-Za-z][A-Za-z0-9!#$%&*+.^_`|~-]*[ \t]+(?=[^ \t\r\n]))?""" + rf"({_P}(?:[ \t]*,[ \t]*{_P})+|{_C})", re.A | re.I)
-_BASIC = re.compile(rf"(^|[^A-Za-z0-9_-])(basic[ \t]+)({_C})", re.A | re.I)   # a token that reads as base64 of bytes holding ':'
+                   r"""([A-Za-z][A-Za-z0-9!#$%&*+.^_`|~-]*[ \t]+(?=[^ \t\r\n=]))?""" + rf"({_P}(?:[ \t]*,[ \t]*{_P})*(?:{_C})?|{_C})", re.A | re.I)
+# a base64 or base64url token after the word basic (punctuation after it is not part of it) that reads as bytes holding ':'
+_BASIC = re.compile(r"(^|[^A-Za-z0-9_-])(basic[ \t]+)([A-Za-z0-9+/_-]+=*)", re.A | re.I)
 _RUN = re.compile(r"[A-Za-z0-9+/_-]+={0,2}")   # a run that may be base64 or base64url
 
 
 def _basic(text: str, creds: set, users: list) -> str:
     """text with every Authorization value, every Basic token and every base64 run that reads as a known
     credential (or as a known user, ':' and anything) replaced by _MARK; scheme and header name are kept."""
-    text = _AUTH.sub(lambda m: m.group(1) + m.group(2) + (m.group(3) or "") + _MARK, text)
-    text = _BASIC.sub(lambda m: m.group(1) + m.group(2) + _MARK if b":" in (_unbase64(m.group(3)) or b"") else m.group(0), text)
+    return _join(text, _basic_spans(text, creds, users))
 
-    def run(m):
+
+def _basic_spans(text: str, creds: set, users: list) -> list:
+    """The spans _basic replaces: the value of every Authorization match, every Basic token, every run."""
+    spans = [m.span(4) for m in _AUTH.finditer(text)]
+    spans += [m.span(3) for m in _BASIC.finditer(text) if b":" in (_unbase64(m.group(3)) or b"")]
+    for m in _RUN.finditer(text):
         b = _unbase64(m.group(0))
-        return _MARK if b is not None and (b in creds or any(b.startswith(u + b":") for u in users)) else m.group(0)
-    return _RUN.sub(run, text)
+        if b is not None and (b in creds or any(b.startswith(u + b":") for u in users)):
+            spans.append(m.span())
+    return spans
 
 
 def _redact(text: str, secrets: list) -> str | None:
@@ -609,8 +626,11 @@ def _redact(text: str, secrets: list) -> str | None:
             # F5: base64 or base64url, padded or not, each in every _FORMS spelling (%-encoded, JSON, HTML)
             longs[esc] |= _longs(basics + [b.rstrip("=") for b in basics], esc)
             shorts[esc] |= {s for s in segs if 0 < len(_skel(s, esc)[0]) < _SHORT}
+    # the Authorization values, Basic tokens and runs are found in the text as given (a cut piece can neither
+    # take a header name away nor split a token) and taken out with the pieces; then _basic once more
     return _basic(_hide(text, {esc: (_order(longs[esc]), [_skel(p, esc)[0] for p in sorted(
-        shorts[esc], key=lambda s: (-len(_skel(s, esc)[0]), _skel(s, esc)[0], s))]) for esc in (False, True)}), basic_creds, basic_users)
+        shorts[esc], key=lambda s: (-len(_skel(s, esc)[0]), _skel(s, esc)[0], s))]) for esc in (False, True)},
+        _basic_spans(text, basic_creds, basic_users)), basic_creds, basic_users)
 
 
 def _scrub(text: str, secret: str) -> str | None:

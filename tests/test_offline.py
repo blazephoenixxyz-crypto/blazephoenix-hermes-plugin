@@ -585,6 +585,22 @@ def test_scrub_vectors_shared_with_the_mcp_server():  # mutants: M80, M210, M211
     assert got == [(c["name"], c["expect"]) for c in vec["cases"]]
 
 
+def test_auth_vectors_shared_with_the_sdk_and_the_mcp_server():  # mutants: M280-M284, M287-M296
+    # red on 5be9462 except the four controls and a cut piece glued before Basic: one quoted auth-param, spaces around '=', a list then a bare
+    # token, JSON-escaped quotes, punctuation after a Basic token, a cut piece that took the header name or
+    # split a token, two Basic tokens with no gap, a Basic token that runs into the header name
+    """tests/fixtures/auth-vectors.json: Authorization values and Basic tokens, every expected answer written
+    by hand. The same bytes are in the SDK (test/fixtures) and the MCP server (scripts/fixtures), pinned by
+    the same sha256 there."""
+    raw = (ROOT / "tests/fixtures/auth-vectors.json").read_bytes()
+    assert __import__("hashlib").sha256(raw).hexdigest() == \
+        "9a24632f55d0d37b985fea76b2d949d6264f02369cc6a4dc74a8ff1c51713f0f"   # pinned for every copy
+    vec = json.loads(raw)
+    assert vec["mark"] == bp._MARK and len(vec["cases"]) == 24
+    got = [(c["name"], bp._redact(c["text"], c["secrets"])) for c in vec["cases"]]
+    assert got == [(c["name"], c["expect"]) for c in vec["cases"]]
+
+
 def test_scrub_keeps_text_without_any_piece():
     """Text that holds no piece of the URL comes back unchanged (no over-redaction)."""
     text = "execution reverted: insufficient funds for gas * price + value (header 0x1)"
