@@ -255,7 +255,7 @@ MUTANTS = {
                                                        "above, below = gap > tol, gap < -tol"),
     "M222 execution hard line on the truncated gap": ("at_hard_line = scaled >= HARD_IMPACT_BPS * net", "at_hard_line = gap > HARD_IMPACT_BPS"),
     "M210 base64 user info only padded": ('_longs(basics + [b.rstrip("=") for b in basics], esc)', "_longs(basics, esc)"),
-    "M211 base64url user info missing": (", base64.urlsafe_b64encode(raw).decode()]", "]"),
+    "M211 base64url user info missing": ('basics = b64s + [b.replace("+", "-").replace("/", "_") for b in b64s]', 'basics = b64s'),
     "M212 base64 user info outside _FORMS": ('longs[esc] |= _longs(basics + [b.rstrip("=") for b in basics], esc)',
                                              'longs[esc] |= {_skel(b, esc)[0] for b in basics + [b.rstrip("=") for b in basics]}'),
     # an escaped ASCII letter or digit (%HH, \uHHHH, &#D;, &#xH;) is read as itself when text is compared (_esc)
@@ -304,6 +304,30 @@ MUTANTS = {
     "M252 find lost pin retried on a new snapshot by number": (
         'if pinned is not None:\n                raise BPError("rpc_error", PIN_LOST) from None',
         'if pinned is not None:\n                pinned, tag = None, hex(n)\n                continue'),
+    # Basic credentials in every byte sequence a client sends, and the Authorization value whatever it holds
+    # (_basic, _cred_bytes; the MCP server's SCR-8, SCR-33, SCR-48..58): red in the shared scrub vectors
+    "M275 basic: no credential bytes": ('raws = _cred_bytes([p["user"], p["pw"]]) if p["at"] else []', 'raws = []'),
+    "M276 basic: base64url maps '+' only": ('b.replace("+", "-").replace("/", "_") for b in b64s]', 'b.replace("+", "-") for b in b64s]'),
+    "M277 basic: no latin-1 form": ('        return s.encode("latin-1")\n', '        return None\n'),
+    "M278 basic: run check ignores the known user": ('or any(b.startswith(u + b":") for u in users))', 'or False)'),
+    "M279 basic: run check ignores the known credential": ('(b in creds or any(', '(False or any('),
+    "M280 basic: authorization value kept": ('    spans = [m.span(4) for m in _AUTH.finditer(text)]\n', '    spans = []\n'),
+    "M281 basic: authorization name case-sensitive": ('|{_C})", re.A | re.I)', '|{_C})", re.A)'),
+    "M282 basic: basic word case-sensitive": ('([A-Za-z0-9+/_-]+=*)", re.A | re.I)', '([A-Za-z0-9+/_-]+=*)", re.A)'),
+    "M283 basic: any token after basic": ('if b":" in (_unbase64(m.group(3)) or b"")', 'if _unbase64(m.group(3)) is not None'),
+    "M284 basic: digest auth-params read as one token": ('rf"({_P}(?:[ \\t]*,[ \\t]*{_P})*(?:{_C})?|{_C})"', 'rf"({_C})"'),
+    "M285 basic: user info as written not encoded": ('list(parts)] + ([[q[0]', '] + ([[q[0]'),
+    "M286 basic: user info percent-encoded not encoded": (' + ([[q[0] for q in enc]] if all(len(q) == 1 for q in enc) else [])', ''),
+    "M287 basic: an auth-param list needs two": ('{_P})*(?:{_C})?|{_C})"', '{_P})+(?:{_C})?|{_C})"'),
+    "M288 basic: no spaces around '='": (']+(?:[ \\t]+=[ \\t]*|=(?:[ \\t]+(?=\\\\?"))?)(?:', ']+=(?:'),
+    "M289 basic: JSON-escaped quoted value not read": ('|\\\\"(?:[^"\\\\\\r\\n]|\\\\[^"\\r\\n])*\\\\"|', '|'),
+    "M290 basic: quoted pair not read": ('(?:"(?:[^"\\\\\\r\\n]|\\\\[^\\r\\n])*"|', '(?:"(?:[^"\\\\\\r\\n])*"|'),
+    "M291 basic: nothing after the auth-param list": ('{_P})*(?:{_C})?|{_C})"', '{_P})*|{_C})"'),
+    "M292 basic: scheme followed by '='": ('(?=[^ \\t\\r\\n=]))?', '(?=[^ \\t\\r\\n]))?'),
+    "M293 basic: token after basic up to the next gap": ('(basic[ \\t]+)([A-Za-z0-9+/_-]+=*)"', '(basic[ \\t]+)([^ \\t\\r\\n]+)"'),
+    "M294 basic: spans found after the cut": ('        _basic_spans(text, basic_creds, basic_users)), basic_creds, basic_users)', '        []), basic_creds, basic_users)'),
+    "M296 basic: the header pass once, not again on the joined text": ('    return _basic(_hide(text, {esc:', '    return (lambda t, c, u: t)(_hide(text, {esc:'),
+    "M295 basic: any space after '='": (']+(?:[ \\t]+=[ \\t]*|=(?:[ \\t]+(?=\\\\?"))?)(?:', ']+[ \\t]*=[ \\t]*(?:'),
 }
 
 # The optional third-party signals (thirdparty.py and the bp.py tool around it): each is red in

@@ -483,17 +483,24 @@ def _order(keys) -> list:
     return sorted(keys, key=lambda k: (-len(k), k))
 
 
-def _hide(text: str, keys: dict) -> str:
+def _hide(text: str, keys: dict, spans=None) -> str:
     """text with what both paths take out replaced by _MARK. keys[esc] = (longs, shorts): the literal path (esc
     False, the skeleton without escapes read) and the escape path (esc True) each run _cut on longs and _alone
     on each short, on the whole text, and give the source spans they cut; spans that overlap are joined (one
-    _MARK), spans that only touch are not. So reading escapes never loses a literal match."""
-    spans = []
+    _MARK), spans that only touch are not. So reading escapes never loses a literal match. spans: source
+    spans found before, taken out as well (_join)."""
+    spans = list(spans or [])
     for esc, (longs, shorts) in keys.items():
         st = [text, None, None]
         _cut(st, longs, esc, spans)
         for k in shorts:
             _alone(st, k, esc, spans)
+    return _join(text, spans)
+
+
+def _join(text: str, spans: list) -> str:
+    """text with every span replaced by _MARK; spans that overlap are joined (one _MARK), spans that only
+    touch are not."""
     out, last, a, b = [], 0, 0, -1
     for x, y in sorted(spans):
         if x < b:
@@ -509,14 +516,91 @@ def _hide(text: str, keys: dict) -> str:
     return "".join(out) + text[last:]
 
 
+# ---- Basic credentials: every byte sequence a client may encode, and the header whatever it holds ----
+
+def _latin1(s: str) -> bytes | None:
+    """The bytes of s written one per character (latin-1, what HTTP clients send), or None when a
+    character is above U+00FF and has no such form."""
+    try:
+        return s.encode("latin-1")
+    except UnicodeEncodeError:
+        return None
+
+
+def _utf8(s: str) -> bytes | None:
+    try:
+        return s.encode()
+    except UnicodeEncodeError:   # a lone surrogate has no UTF-8 form
+        return None
+
+
+def _cred_bytes(parts: list) -> list:
+    """Every byte sequence a client may send for the parts joined by ':': percent-decoded, as written and
+    percent-encoded, each in UTF-8 and in latin-1 (the MCP server's credBytes)."""
+    out = []
+    try:
+        enc = [[urllib.parse.quote(urllib.parse.unquote(p), safe="!'()*~-._")] for p in parts]
+    except UnicodeEncodeError:
+        enc = [[]]
+    forms = [[urllib.parse.unquote(p) for p in parts], list(parts)] + ([[q[0] for q in enc]] if all(len(q) == 1 for q in enc) else [])
+    for f in forms:
+        s = ":".join(f)
+        for b in (_utf8(s), _latin1(s)):
+            if b is not None and b not in out:
+                out.append(b)
+    return out
+
+
+def _unbase64(t: str) -> bytes | None:
+    """The bytes of a base64 or base64url token (padded or not), or None when it has no such reading."""
+    s = t.rstrip("=").replace("-", "+").replace("_", "/")
+    if not re.fullmatch(r"[A-Za-z0-9+/]+", s) or len(s) % 4 == 1:
+        return None
+    return base64.b64decode(s + "=" * (-len(s) % 4))
+
+
+# The value of an Authorization header (any header name ending in it): a list of one or more auth-params
+# (Digest and the like) and what follows it up to the next gap, or one token. An auth-param: a name, '='
+# (spaces before it, or after it when a quote follows: a padded base64 token then a word is no
+# parameter), then a quoted value (quoted pairs read), the same quoted value as JSON
+# writes it (\"...\"), or a token. Explicit ASCII classes only, so the MCP server's regex is this one;
+# no two ways to match the same text, so no backtracking blow-up.
+_C = r"""(?:[^ \t\r\n"'<>\\]|\\[^ \t\r\n"'<>\\])+"""
+_P = r"""[A-Za-z0-9!#$%&*+.^_`|~-]+(?:[ \t]+=[ \t]*|=(?:[ \t]+(?=\\?"))?)(?:"(?:[^"\\\r\n]|\\[^\r\n])*"|\\"(?:[^"\\\r\n]|\\[^"\r\n])*\\"|[^ \t\r\n",]*)"""
+_AUTH = re.compile(r"""(^|[^A-Za-z0-9_-])([A-Za-z0-9_-]*authorization\\?["']?[ \t]*[:=][ \t]*\\?["']?)"""
+                   r"""([A-Za-z][A-Za-z0-9!#$%&*+.^_`|~-]*[ \t]+(?=[^ \t\r\n=]))?""" + rf"({_P}(?:[ \t]*,[ \t]*{_P})*(?:{_C})?|{_C})", re.A | re.I)
+# a base64 or base64url token after the word basic (punctuation after it is not part of it) that reads as bytes holding ':'
+_BASIC = re.compile(r"(^|[^A-Za-z0-9_-])(basic[ \t]+)([A-Za-z0-9+/_-]+=*)", re.A | re.I)
+_RUN = re.compile(r"[A-Za-z0-9+/_-]+={0,2}")   # a run that may be base64 or base64url
+
+
+def _basic(text: str, creds: set, users: list) -> str:
+    """text with every Authorization value, every Basic token and every base64 run that reads as a known
+    credential (or as a known user, ':' and anything) replaced by _MARK; scheme and header name are kept."""
+    return _join(text, _basic_spans(text, creds, users))
+
+
+def _basic_spans(text: str, creds: set, users: list) -> list:
+    """The spans _basic replaces: the value of every Authorization match, every Basic token, every run."""
+    spans = [m.span(4) for m in _AUTH.finditer(text)]
+    spans += [m.span(3) for m in _BASIC.finditer(text) if b":" in (_unbase64(m.group(3)) or b"")]
+    for m in _RUN.finditer(text):
+        b = _unbase64(m.group(0))
+        if b is not None and (b in creds or any(b.startswith(u + b":") for u in users)):
+            spans.append(m.span())
+    return spans
+
+
 def _redact(text: str, secrets: list) -> str | None:
     """Text with every piece of every URL in secrets taken out, in every written form (_FORMS, and base64
-    of the user info), compared on the skeleton (_skel), with escapes read and as written (_hide). Pieces:
+    of the user info), compared on the skeleton (_skel), with escapes read and as written (_hide); then
+    every Authorization value, Basic token and base64 of a known credential (_basic). Pieces:
     the URL, without scheme, netloc, host, path, query, each query value, user, password, fragment, each
     path segment. A path segment under _SHORT is removed only where it stands alone (not inside a longer
     word). None when a query value, user, password or fragment is under _SHORT: it cannot be removed
     safely, so the caller drops the text."""
     longs, shorts = {False: set(), True: set()}, {False: set(), True: set()}
+    basic_creds, basic_users = set(), []
     for url in secrets:
         p = _split(url)
         creds = []
@@ -530,16 +614,23 @@ def _redact(text: str, secrets: list) -> str | None:
             return None
         segs = [s for s in p["path"].split("/") if s]
         segs += [urllib.parse.unquote(s) for s in segs]
+        # an Authorization: Basic header the node may print back, in every byte sequence a client sends
+        raws = _cred_bytes([p["user"], p["pw"]]) if p["at"] else []
+        basic_creds |= set(raws)
+        if p["at"] and p["user"]:
+            basic_users += _cred_bytes([p["user"]])
+        b64s = [base64.b64encode(raw).decode() for raw in raws]
+        basics = b64s + [b.replace("+", "-").replace("/", "_") for b in b64s]
         for esc in (False, True):
             longs[esc] |= _longs([url, p["bare"], p["netloc"], p["host"], p["path"], p["query"], *creds, *segs], esc)
-            if p["at"]:   # an Authorization: Basic header the node may print back
-                raw = f"{urllib.parse.unquote(p['user'])}:{urllib.parse.unquote(p['pw'])}".encode()
-                basics = [base64.b64encode(raw).decode(), base64.urlsafe_b64encode(raw).decode()]
-                # F5: base64 or base64url, padded or not, each in every _FORMS spelling (%-encoded, JSON, HTML)
-                longs[esc] |= _longs(basics + [b.rstrip("=") for b in basics], esc)
+            # F5: base64 or base64url, padded or not, each in every _FORMS spelling (%-encoded, JSON, HTML)
+            longs[esc] |= _longs(basics + [b.rstrip("=") for b in basics], esc)
             shorts[esc] |= {s for s in segs if 0 < len(_skel(s, esc)[0]) < _SHORT}
-    return _hide(text, {esc: (_order(longs[esc]), [_skel(p, esc)[0] for p in sorted(
-        shorts[esc], key=lambda s: (-len(_skel(s, esc)[0]), _skel(s, esc)[0], s))]) for esc in (False, True)})
+    # the Authorization values, Basic tokens and runs are found in the text as given (a cut piece can neither
+    # take a header name away nor split a token) and taken out with the pieces; then _basic once more
+    return _basic(_hide(text, {esc: (_order(longs[esc]), [_skel(p, esc)[0] for p in sorted(
+        shorts[esc], key=lambda s: (-len(_skel(s, esc)[0]), _skel(s, esc)[0], s))]) for esc in (False, True)},
+        _basic_spans(text, basic_creds, basic_users)), basic_creds, basic_users)
 
 
 def _scrub(text: str, secret: str) -> str | None:

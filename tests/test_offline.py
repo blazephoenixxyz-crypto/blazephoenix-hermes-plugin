@@ -569,17 +569,35 @@ def test_json_rpc_errors_never_echo_the_rpc_key_in_any_written_form(monkeypatch,
 
 
 def test_scrub_vectors_shared_with_the_mcp_server():  # mutants: M80, M210, M211, M212 (red on a5092b2), M255 (red on a91b06c),
-    # M259-M265 (the letter-escape cases, red on 1982fee), M267-M270 (the literal and the escape path, cases red on f2cbab4)
+    # M259-M265 (the letter-escape cases, red on 1982fee), M267-M270 (the literal and the escape path, cases red on f2cbab4),
+    # M275-M285 (Basic credentials in every byte sequence a client sends, and the Authorization value whatever it holds:
+    # the 18 cases after 'key written twice in a row', red on 45fb55a except the controls)
     """tests/fixtures/scrub-vectors.json: every expected answer, written by hand, must come out of the
     redactor. The bytes are those of the MCP server's scripts/fixtures/scrub-vectors.json, pinned by the
     same sha256 there (scripts/test-scrub.mjs): a case added on one side only turns both red."""
     raw = (ROOT / "tests/fixtures/scrub-vectors.json").read_bytes()
     assert __import__("hashlib").sha256(raw).hexdigest() == \
-        "7866d98c215dc54930d12881aa28a29384f935d56cc70892ff9ff00a7f410390"   # pinned for every copy
+        "736aea8c016dd516b733442597f876614125e9dbdd0e8f79594f9c92b28ea74e"   # pinned for every copy
     vec = json.loads(raw)
-    assert (vec["short"], vec["mark"]) == (bp._SHORT, "[redacted]") and len(vec["cases"]) == 74
+    assert (vec["short"], vec["mark"]) == (bp._SHORT, "[redacted]") and len(vec["cases"]) == 92
     got = [(c["name"], (bp._redact if c["layer"] == "redact" else bp.seal)(c["text"], c["secrets"]))
            for c in vec["cases"]]
+    assert got == [(c["name"], c["expect"]) for c in vec["cases"]]
+
+
+def test_auth_vectors_shared_with_the_sdk_and_the_mcp_server():  # mutants: M280-M284, M287-M296
+    # red on 5be9462 except the four controls and a cut piece glued before Basic: one quoted auth-param, spaces around '=', a list then a bare
+    # token, JSON-escaped quotes, punctuation after a Basic token, a cut piece that took the header name or
+    # split a token, two Basic tokens with no gap, a Basic token that runs into the header name
+    """tests/fixtures/auth-vectors.json: Authorization values and Basic tokens, every expected answer written
+    by hand. The same bytes are in the SDK (test/fixtures) and the MCP server (scripts/fixtures), pinned by
+    the same sha256 there."""
+    raw = (ROOT / "tests/fixtures/auth-vectors.json").read_bytes()
+    assert __import__("hashlib").sha256(raw).hexdigest() == \
+        "9a24632f55d0d37b985fea76b2d949d6264f02369cc6a4dc74a8ff1c51713f0f"   # pinned for every copy
+    vec = json.loads(raw)
+    assert vec["mark"] == bp._MARK and len(vec["cases"]) == 24
+    got = [(c["name"], bp._redact(c["text"], c["secrets"])) for c in vec["cases"]]
     assert got == [(c["name"], c["expect"]) for c in vec["cases"]]
 
 
